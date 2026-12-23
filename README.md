@@ -297,6 +297,21 @@ installer keeps existing skill files, so remove the installed
 `team-relay-requester` and `team-relay-recipient` skills and run Finish setup to
 get the new instructions.
 
+## Share your screen
+
+On macOS, choose **TR → Share my screen…** and pick an online teammate, then
+**Choose a window…** (macOS 14 or later) or **Entire screen**. They get a
+**Join** window, then see it live. A shared window can move, resize or sit behind
+others; only that window is shown. Your pointer is in the picture;
+theirs is drawn on your screen with their name. They can point, not click or
+type. A **Stop** window stays on your screen while the share is open.
+
+Both people need this version of the app and the same local network. The relay
+delivers only the invitation; video goes directly between the Macs. There is one
+viewer per share and no audio. macOS asks once for Screen Recording on the
+sharing Mac and Local Network on both. The app is ad-hoc signed, so macOS may
+ask again after you rebuild it.
+
 ## Receiver permission profiles
 
 - `read_only` — requests the strongest inspect-only mode implemented by the

@@ -18,6 +18,6 @@ for binary in team-relay team-relay-agent team-relay-mcp; do
 done
 swiftc -O -target "$(uname -m)-apple-macos13.0" \
   -framework AppKit -framework ServiceManagement \
-  "$script_dir/desktop/macos/TeamRelay.swift" -o "$bundle/Contents/MacOS/TeamRelay"
+  "$script_dir/desktop/macos/TeamRelay.swift" "$script_dir/desktop/macos/ScreenShare.swift" -o "$bundle/Contents/MacOS/TeamRelay"
 codesign --force --deep --sign - "$bundle" >/dev/null 2>&1
 printf 'Menu-bar app ready: %s\n' "$bundle"

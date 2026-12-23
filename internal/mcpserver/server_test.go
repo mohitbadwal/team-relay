@@ -45,6 +45,7 @@ func TestReadMessagesNeverExposesOrdinaryRequests(t *testing.T) {
 		{RequestID: "ordinary", Status: protocol.StatusAwaitingApproval},
 		{RequestID: "handoff", Status: protocol.StatusAwaitingApproval, RequiresPerson: true},
 		{RequestID: "taken", Status: protocol.StatusRunning, RequiresPerson: true},
+		{RequestID: "screen", Status: protocol.StatusAwaitingApproval, RequiresPerson: true, PromptPreview: protocol.ScreenInvitePrefix + "0:0"},
 	}}}
 	read := func(id string) (MessagesOutput, error) {
 		return service.readMessages(context.Background(), mcp.CallToolRequest{}, ReadMessagesInput{RequestID: id})
@@ -56,7 +57,7 @@ func TestReadMessagesNeverExposesOrdinaryRequests(t *testing.T) {
 	if full, err := read("handoff"); err != nil || full.Full == nil || full.Full.Prompt != "full text" {
 		t.Fatalf("full message = %#v, %v", full, err)
 	}
-	for _, id := range []string{"ordinary", "taken", "missing"} {
+	for _, id := range []string{"ordinary", "taken", "screen", "missing"} {
 		if leaked, err := read(id); err == nil {
 			t.Fatalf("%s was readable: %#v", id, leaked)
 		}

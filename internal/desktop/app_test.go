@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mohitbadwal/team-relay/internal/lifecycle"
+	"github.com/mohitbadwal/team-relay/internal/protocol"
 )
 
 func TestJoinRequiresRecipientChoices(t *testing.T) {
@@ -31,6 +32,19 @@ func TestJoinRequiresRecipientChoices(t *testing.T) {
 		change(&input)
 		if validateJoin(&input) == nil {
 			t.Fatalf("accepted missing/unsafe choice: %+v", input)
+		}
+	}
+}
+
+func TestScreenInviteNeedsAPersonAndExactShape(t *testing.T) {
+	invite := protocol.ScreenInvitePrefix + strings.Repeat("a", 16) + ":" + strings.Repeat("0", 64)
+	request, err := screenInvite(strings.NewReader(`{"target_agent_id":"agent","invite":"` + invite + `"}`))
+	if err != nil || !request.RequiresPerson || request.ExpiresInSeconds != 600 || !strings.HasPrefix(request.Prompt, invite+"\n") || strings.Contains(request.IdempotencyKey, strings.Repeat("0", 64)) {
+		t.Fatalf("request = %+v, %v", request, err)
+	}
+	for _, input := range []string{`{}`, `{"invite":"` + invite + `"}`, `{"target_agent_id":"agent","invite":"hello"}`, `{"target_agent_id":"agent","invite":"` + invite + `0"}`} {
+		if _, err := screenInvite(strings.NewReader(input)); err == nil {
+			t.Fatalf("accepted %s", input)
 		}
 	}
 }

@@ -10,5 +10,7 @@
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>Team Relay connects directly to a teammate’s Mac when you share or join a screen.</string>
+  <key>NSBonjourServices</key><array><string>_teamrelay-scr._tcp</string></array>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

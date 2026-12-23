@@ -196,6 +196,24 @@ names the recipient explicitly lists in `environment_allowlist`. Relay-authority
 variables (`TEAM_RELAY_*`) are always removed. This is defense in depth, not
 filesystem or same-user process isolation.
 
+## Screen sharing
+
+The sharing Mac creates a random 256-bit key and sends it in a `requires_person`
+message, so no standing grant can accept it. `read_teammate_messages` omits it.
+Video and pointer positions then travel directly between the Macs over TLS 1.2
+with that pre-shared key. Nothing is captured until a viewer proves the key; the
+first viewer ends listening, and an unused invitation expires in ten minutes.
+The invitation has no address: the viewer finds a random Bonjour service name on
+the local network, so a teammate cannot direct the app to another host.
+
+The viewer can send only pointer positions and a request for a full picture.
+Team Relay's own windows are left out of the picture; every other window and
+notification on a shared display is visible. Sharing one window shows only that
+window. The relay administrator, or
+anyone who can read traffic to a relay used over plain HTTP, can read the key. On
+the same network they could join first or decrypt a recorded share, because this
+TLS mode has no forward secrecy. Use HTTPS for the relay.
+
 ## Known preview limitations
 
 - No independent security audit yet.
