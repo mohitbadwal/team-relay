@@ -108,6 +108,20 @@ teammate's computer.
   runtime, workspace, write, shell, MCP, network, tool, environment, or any
   other recipient-owned policy. Each matched request still follows the normal
   validation and execution lifecycle.
+- `requires_person` lets a requester narrow approval, never widen it: the
+  receiver skips every standing grant for that request. The relay refuses it for
+  a receiver that does not advertise `person-reply`, because an older receiver
+  would ignore the field and could run the request automatically.
+- A recipient's typed reply is journaled with its decision, so crash recovery
+  sends that reply and never starts the runtime. The receiver, not the runtime,
+  sets `answered_by_person`, and the reply endpoint is locked while a runtime is
+  active. A process that stole the device or control credential could still forge
+  it, so do not treat it as a signature.
+- A recipient may attach one of their own Claude Code sessions to an approval.
+  The ID comes only from the local control interface and never reaches the relay.
+  The run uses a copy, but an untrusted prompt can draw on everything in it. The
+  copy stays with that conversation, so a standing grant that matches later
+  turns also exposes it.
 - Before contacting the relay, every approval—interactive or matched from a
   standing grant—durably records a recipient-generated 256-bit decision
   identity and a separate 256-bit execution claim. The relay still receives

@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -347,6 +348,9 @@ func (a *Adapter) commandArgs(request relayruntime.RunRequest, policy relayrunti
 	if relayruntime.CompatibleSession(request.Session, RuntimeID, policy, a.workDir) {
 		session = request.Session
 		args = append(args, "--resume", session.OpaqueID)
+		if session.Fork {
+			args = append(args, "--fork-session")
+		}
 	}
 	return args, session
 }
@@ -593,6 +597,37 @@ func writePrivateMCPConfig(payload []byte) (string, func(), error) {
 		return path, cleanup, nil
 	}
 	return "", func() {}, errors.New("could not allocate a private MCP directory")
+}
+
+var sessionIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// AttachSession accepts one of the recipient's own Claude Code sessions. It
+// checks the transcript exists so a typo fails before approval is spent.
+func (a *Adapter) AttachSession(id string) (relayruntime.SessionRef, error) {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if !sessionIDPattern.MatchString(id) {
+		return relayruntime.SessionRef{}, errors.New("session ID must be a Claude Code session UUID; /status shows it")
+	}
+	directory := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+	if directory == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return relayruntime.SessionRef{}, fmt.Errorf("resolve Claude session home: %w", err)
+		}
+		directory = filepath.Join(home, ".claude")
+	}
+	projects, err := os.ReadDir(filepath.Join(directory, "projects"))
+	if err != nil {
+		return relayruntime.SessionRef{}, fmt.Errorf("read local Claude Code sessions: %w", err)
+	}
+	for _, project := range projects {
+		if info, err := os.Stat(filepath.Join(directory, "projects", project.Name(), id+".jsonl")); err == nil && info.Mode().IsRegular() {
+			ref := a.sessionRef(id, a.policy)
+			ref.Fork = true
+			return *ref, nil
+		}
+	}
+	return relayruntime.SessionRef{}, fmt.Errorf("no local Claude Code session %s", id)
 }
 
 func (a *Adapter) sessionRef(id string, policy relayruntime.Policy) *relayruntime.SessionRef {

@@ -33,7 +33,7 @@ func TestBuildRequestRejectsCustomRemotePermission(t *testing.T) {
 	t.Parallel()
 
 	service := &Service{relay: &fakeRelay{}, attachments: &attachmentStore{roots: map[string]*attachmentWorkspace{}}}
-	_, err := service.buildRequest("title", "prompt", []protocol.RequestedAccess{{WorkspaceAlias: "repo", Mode: protocol.PermissionCustom}}, nil, 60, "idem_1")
+	_, err := service.buildRequest("title", "prompt", []protocol.RequestedAccess{{WorkspaceAlias: "repo", Mode: protocol.PermissionCustom}}, nil, 60, "idem_1", false)
 	if err == nil {
 		t.Fatal("requester must not be able to request recipient custom policy")
 	}

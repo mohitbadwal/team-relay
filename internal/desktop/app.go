@@ -92,9 +92,19 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 			return nil, err
 		}
 		return map[string]string{"text": output.String()}, nil
-	case "doctor", "pending", "inspect", "approve", "deny", "approval-grants", "revoke-approval-grant":
+	case "doctor", "pending", "inspect", "approve", "reply", "deny", "approval-grants", "revoke-approval-grant":
+		var stdin io.Reader
+		if args[0] == "reply" {
+			var input struct {
+				Answer string `json:"answer"`
+			}
+			if err := json.NewDecoder(io.LimitReader(in, 1<<20)).Decode(&input); err != nil {
+				return nil, errors.New("invalid reply form")
+			}
+			stdin = strings.NewReader(input.Answer)
+		}
 		cliArgs := []string{"--config", a.settings.ConfigPath, "--state-dir", a.settings.StateDir, "--control-address", a.settings.ControlAddress}
-		payload, err := command(ctx, nil, a.settings.Executable, append(cliArgs, args...)...)
+		payload, err := command(ctx, stdin, a.settings.Executable, append(cliArgs, args...)...)
 		if err != nil {
 			return nil, err
 		}
