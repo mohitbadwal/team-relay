@@ -281,6 +281,12 @@ teammate can approve an agent run, deny it, or answer by hand:
 echo "Approved. Merge after the test run." | bin/team-relay-agent reply REQUEST_ID
 ```
 
+To work on a handoff in a chat you already have open, tell your agent "pick up
+Bob's handoff". It reads the message with `read_teammate_messages`, which shows
+only `requires_person` messages and cannot approve or answer them. Reply when
+you are ready; replying closes the message. Attached files are not available
+this way: only an approved agent run receives them.
+
 A reply never starts the runtime, works for any pending request, and reaches the
 requester with `answered_by_person: true`. An agent's answer never has that
 mark. The teammate must be online when it is sent; it then waits 24 hours by

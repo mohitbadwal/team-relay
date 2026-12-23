@@ -112,6 +112,11 @@ teammate's computer.
   receiver skips every standing grant for that request. The relay refuses it for
   a receiver that does not advertise `person-reply`, because an older receiver
   would ignore the field and could run the request automatically.
+- The requester MCP's `read_teammate_messages` puts the full text of a waiting
+  `requires_person` message into the owner's interactive agent before any
+  approval, under that agent's normal permissions, not the receiver profile.
+  Ordinary requests are never returned. The text is untrusted; the tool and
+  skill ask for the owner's go-ahead, but that is guidance, not enforcement.
 - A recipient's typed reply is journaled with its decision, so crash recovery
   sends that reply and never starts the runtime. The receiver, not the runtime,
   sets `answered_by_person`, and the reply endpoint is locked while a runtime is

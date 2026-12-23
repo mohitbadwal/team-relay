@@ -53,6 +53,7 @@ func TestCommandArgsKeepPromptOutOfArgvAndPreserveLocalContext(t *testing.T) {
 		"mcp__team-relay__find_teammates", "mcp__team-relay__request_teammate_help",
 		"mcp__team-relay__get_request_status", "mcp__team-relay__continue_teammate_conversation",
 		"mcp__team-relay__cancel_request", "mcp__team-relay__download_teammate_file",
+		"mcp__team-relay__read_teammate_messages",
 		"--add-dir /approved/repo",
 		"--resume session_1",
 	} {

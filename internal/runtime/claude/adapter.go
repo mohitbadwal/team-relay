@@ -672,6 +672,7 @@ func claudeDeniedTools(policy relayruntime.Policy) []string {
 		"continue_teammate_conversation",
 		"cancel_request",
 		"download_teammate_file",
+		"read_teammate_messages",
 	}
 	for _, alias := range []string{"team-relay", "team_relay"} {
 		denied = append(denied, "mcp__"+alias)
