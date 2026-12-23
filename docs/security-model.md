@@ -108,6 +108,25 @@ teammate's computer.
   runtime, workspace, write, shell, MCP, network, tool, environment, or any
   other recipient-owned policy. Each matched request still follows the normal
   validation and execution lifecycle.
+- `requires_person` lets a requester narrow approval, never widen it: the
+  receiver skips every standing grant for that request. The relay refuses it for
+  a receiver that does not advertise `person-reply`, because an older receiver
+  would ignore the field and could run the request automatically.
+- The requester MCP's `read_teammate_messages` puts the full text of a waiting
+  `requires_person` message into the owner's interactive agent before any
+  approval, under that agent's normal permissions, not the receiver profile.
+  Ordinary requests are never returned. The text is untrusted; the tool and
+  skill ask for the owner's go-ahead, but that is guidance, not enforcement.
+- A recipient's typed reply is journaled with its decision, so crash recovery
+  sends that reply and never starts the runtime. The receiver, not the runtime,
+  sets `answered_by_person`, and the reply endpoint is locked while a runtime is
+  active. A process that stole the device or control credential could still forge
+  it, so do not treat it as a signature.
+- A recipient may attach one of their own Claude Code sessions to an approval.
+  The ID comes only from the local control interface and never reaches the relay.
+  The run uses a copy, but an untrusted prompt can draw on everything in it. The
+  copy stays with that conversation, so a standing grant that matches later
+  turns also exposes it.
 - Before contacting the relay, every approval—interactive or matched from a
   standing grant—durably records a recipient-generated 256-bit decision
   identity and a separate 256-bit execution claim. The relay still receives
@@ -176,6 +195,24 @@ Runtime children inherit only a small operational environment plus variable
 names the recipient explicitly lists in `environment_allowlist`. Relay-authority
 variables (`TEAM_RELAY_*`) are always removed. This is defense in depth, not
 filesystem or same-user process isolation.
+
+## Screen sharing
+
+The sharing Mac creates a random 256-bit key and sends it in a `requires_person`
+message, so no standing grant can accept it. `read_teammate_messages` omits it.
+Video and pointer positions then travel directly between the Macs over TLS 1.2
+with that pre-shared key. Nothing is captured until a viewer proves the key; the
+first viewer ends listening, and an unused invitation expires in ten minutes.
+The invitation has no address: the viewer finds a random Bonjour service name on
+the local network, so a teammate cannot direct the app to another host.
+
+The viewer can send only pointer positions and a request for a full picture.
+Team Relay's own windows are left out of the picture; every other window and
+notification on a shared display is visible. Sharing one window shows only that
+window. The relay administrator, or
+anyone who can read traffic to a relay used over plain HTTP, can read the key. On
+the same network they could join first or decrypt a recorded share, because this
+TLS mode has no forward secrecy. Use HTTPS for the relay.
 
 ## Known preview limitations
 
