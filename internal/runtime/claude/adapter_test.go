@@ -53,6 +53,7 @@ func TestCommandArgsKeepPromptOutOfArgvAndPreserveLocalContext(t *testing.T) {
 		"mcp__team-relay__find_teammates", "mcp__team-relay__request_teammate_help",
 		"mcp__team-relay__get_request_status", "mcp__team-relay__continue_teammate_conversation",
 		"mcp__team-relay__cancel_request", "mcp__team-relay__download_teammate_file",
+		"mcp__team-relay__read_teammate_messages",
 		"--add-dir /approved/repo",
 		"--resume session_1",
 	} {
@@ -502,4 +503,39 @@ func TestClaudeHelperProcess(t *testing.T) {
 	fmt.Println(`{"type":"assistant","session_id":"claude-session-1","message":{"content":[{"id":"tool_1","type":"tool_use","name":"Read","input":{"description":"Inspect repository"}},{"type":"text","text":"Reviewing files"}]}}`)
 	fmt.Println(`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tool_1","is_error":false}]}}`)
 	fmt.Println(`{"type":"result","session_id":"claude-session-1","result":"Completed review","duration_ms":1250,"total_cost_usd":0.02,"is_error":false}`)
+}
+
+func TestAttachSessionForksOnlyAnExistingLocalSession(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	const id = "795482b2-6bc5-44fc-b790-ac7759149bd7"
+	project := filepath.Join(config, "projects", "-work-repo")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, id+".jsonl"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy, _ := relayruntime.DefaultPolicy(relayruntime.PolicyReadOnly)
+	adapter, err := New(Config{WorkDir: t.TempDir(), Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "../" + id, "--continue", "00000000-0000-0000-0000-000000000000"} {
+		if _, err := adapter.AttachSession(bad); err == nil {
+			t.Fatalf("session %q was accepted", bad)
+		}
+	}
+	session, err := adapter.AttachSession(strings.ToUpper(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := adapter.commandArgs(relayruntime.RunRequest{Session: &session}, policy, "/private/mcp.json")
+	if !strings.Contains(strings.Join(args, " "), "--resume "+id+" --fork-session") {
+		t.Fatalf("attached session was not forked: %#v", args)
+	}
+	args, _ = adapter.commandArgs(relayruntime.RunRequest{Session: adapter.sessionRef(id, policy)}, policy, "/private/mcp.json")
+	if slices.Contains(args, "--fork-session") {
+		t.Fatalf("ordinary follow-up was forked: %#v", args)
+	}
 }

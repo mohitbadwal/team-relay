@@ -39,6 +39,7 @@ type options struct {
 	commandArgs     []string
 	displayExplicit bool
 	deviceExplicit  bool
+	reply           string
 }
 
 func main() { os.Exit(run(os.Args[1:])) }
@@ -50,12 +51,12 @@ func run(arguments []string) int {
 		return 2
 	}
 	switch opts.command {
-	case "pending", "inspect", "allow-once", "approve", "approval-grants", "revoke-approval-grant", "deny":
+	case "pending", "inspect", "allow-once", "approve", "reply", "approval-grants", "revoke-approval-grant", "deny":
 		return runControlCommand(opts)
 	case "doctor", "run-once", "run":
 		return runReceiverCommand(opts)
 	default:
-		fmt.Fprintln(os.Stderr, "command must be run, doctor, run-once, pending, inspect, allow-once, approve, approval-grants, revoke-approval-grant, or deny")
+		fmt.Fprintln(os.Stderr, "command must be run, doctor, run-once, pending, inspect, allow-once, approve, reply, approval-grants, revoke-approval-grant, or deny")
 		return 2
 	}
 }
@@ -275,6 +276,15 @@ func runControlCommand(opts options) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	if opts.command == "reply" {
+		// Read the answer from stdin so it never appears in process arguments.
+		payload, err := io.ReadAll(io.LimitReader(os.Stdin, relayruntime.MaxFinalTextBytes+1))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "read reply:", err)
+			return 1
+		}
+		opts.reply = string(payload)
+	}
 	method, endpoint, body, err := controlRequestTarget(opts)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -333,18 +343,33 @@ func controlRequestTarget(opts options) (string, string, []byte, error) {
 		}
 		return http.MethodPost, "/v1/requests/" + requestID + "/" + opts.command, nil, nil
 	case "approve":
-		if len(opts.commandArgs) != 2 || strings.TrimSpace(opts.commandArgs[0]) == "" {
-			return "", "", nil, errors.New("approve requires REQUEST_ID and LEVEL")
+		if len(opts.commandArgs) < 2 || len(opts.commandArgs) > 3 || strings.TrimSpace(opts.commandArgs[0]) == "" {
+			return "", "", nil, errors.New("approve requires REQUEST_ID and LEVEL, then optionally SESSION_ID")
 		}
 		level := receiver.ApprovalLevel(strings.TrimSpace(opts.commandArgs[1]))
 		if !level.Valid() {
 			return "", "", nil, errors.New("approval LEVEL must be ask_always, conversation_30m, teammate_always, or all_always")
 		}
-		body, err := json.Marshal(map[string]receiver.ApprovalLevel{"level": level})
+		input := map[string]string{"level": string(level)}
+		if len(opts.commandArgs) == 3 {
+			if input["session_id"] = strings.TrimSpace(opts.commandArgs[2]); input["session_id"] == "" {
+				return "", "", nil, errors.New("SESSION_ID cannot be blank")
+			}
+		}
+		body, err := json.Marshal(input)
 		if err != nil {
 			return "", "", nil, err
 		}
 		return http.MethodPost, "/v1/requests/" + url.PathEscape(strings.TrimSpace(opts.commandArgs[0])) + "/approve", body, nil
+	case "reply":
+		if len(opts.commandArgs) != 1 || strings.TrimSpace(opts.commandArgs[0]) == "" || strings.TrimSpace(opts.reply) == "" {
+			return "", "", nil, errors.New("reply requires exactly one REQUEST_ID and the answer on stdin")
+		}
+		body, err := json.Marshal(map[string]string{"answer": opts.reply})
+		if err != nil {
+			return "", "", nil, err
+		}
+		return http.MethodPost, "/v1/requests/" + url.PathEscape(strings.TrimSpace(opts.commandArgs[0])) + "/reply", body, nil
 	case "approval-grants":
 		if len(opts.commandArgs) != 0 {
 			return "", "", nil, errors.New("approval-grants does not accept arguments")
