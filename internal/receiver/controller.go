@@ -70,6 +70,32 @@ func (c *Controller) ResumesConversation(conversationID string) (bool, error) {
 	return session != nil, err
 }
 
+// AttachSession makes the next run in a conversation continue a copy of one of
+// the recipient's own sessions. The returned undo restores the prior affinity.
+func (c *Controller) AttachSession(conversationID, sessionID string) (undo func() error, err error) {
+	attacher, ok := c.adapter.(relayruntime.SessionAttacher)
+	if !ok {
+		return nil, fmt.Errorf("runtime %q cannot continue an existing session", c.adapter.ID())
+	}
+	session, err := attacher.AttachSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	previous, err := c.store.Get(conversationID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.store.Put(conversationID, session); err != nil {
+		return nil, fmt.Errorf("persist attached session: %w", err)
+	}
+	return func() error {
+		if previous == nil {
+			return c.store.Delete(conversationID)
+		}
+		return c.store.Put(conversationID, *previous)
+	}, nil
+}
+
 func (c *Controller) Execute(ctx context.Context, request relayruntime.RunRequest, sink relayruntime.EventSink) (relayruntime.RunResult, error) {
 	if err := relayruntime.ValidateRunRequest(request); err != nil {
 		return relayruntime.RunResult{}, err

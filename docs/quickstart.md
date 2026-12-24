@@ -212,6 +212,10 @@ bin/team-relay-agent approve REQUEST_ID conversation_30m
 bin/team-relay-agent approve REQUEST_ID teammate_always
 # or: approve all teammates to this receiver
 bin/team-relay-agent approve REQUEST_ID all_always
+# or: approve from a copy of one of your own Claude Code sessions
+bin/team-relay-agent approve REQUEST_ID ask_always SESSION_ID
+# or: answer it yourself, without running an agent
+echo "Your answer" | bin/team-relay-agent reply REQUEST_ID
 # or
 bin/team-relay-agent deny REQUEST_ID
 ```
@@ -271,7 +275,9 @@ withdrawn grant. A later, explicit recipient approval may intentionally create
 that grant again.
 
 The authenticated loopback control API exposes the same operations:
-`POST /v1/requests/{request_id}/approve` with JSON `{ "level": "..." }`,
+`POST /v1/requests/{request_id}/approve` with JSON `{ "level": "..." }` and an
+optional `"session_id"`, `POST /v1/requests/{request_id}/reply` with JSON
+`{ "answer": "..." }`,
 `GET /v1/approval-grants`, and `DELETE /v1/approval-grants/{grant_id}`.
 While a teammate runtime is active, every authenticated control endpoint except
 `/health` returns HTTP `423 Locked`; health remains available to a local

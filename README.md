@@ -256,6 +256,69 @@ Revoking a grant writes a durable tombstone, so crash recovery cannot silently
 recreate it. Revocation stops future matches; it does not retract an
 `allow_once` decision already durably prepared for one specific request.
 
+## Answer from the session that did the work
+
+By default a request runs in a fresh session, which does not know what you did
+earlier. With Claude Code you can approve it from one of your own sessions:
+
+```bash
+bin/team-relay-agent approve REQUEST_ID ask_always SESSION_ID
+```
+
+`/status` shows a session's ID; the menu-bar popup has the same choice. The run
+continues a copy (`--fork-session`), so your session is not changed, and later
+approved turns in that conversation continue the copy. The requester never sees
+or chooses the session. Everything in that session is available to the run, so
+do not attach one holding things this teammate should not learn.
+
+## Messages and handoffs
+
+A request can be marked `requires_person`: a message, handoff, or sign-off
+meant for the teammate, not only their agent. No standing grant matches it. The
+teammate can approve an agent run, deny it, or answer by hand:
+
+```bash
+echo "Approved. Merge after the test run." | bin/team-relay-agent reply REQUEST_ID
+```
+
+To work on a handoff in a chat you already have open, tell your agent "pick up
+Bob's handoff". It reads the message with `read_teammate_messages`, which shows
+only `requires_person` messages and cannot approve or answer them. Reply when
+you are ready; replying closes the message. Attached files are not available
+this way: only an approved agent run receives them.
+
+A reply never starts the runtime, works for any pending request, and reaches the
+requester with `answered_by_person: true`. An agent's answer never has that
+mark. The teammate must be online when it is sent; it then waits 24 hours by
+default. The requester's agent still has to check for the answer.
+
+Update the relay before the clients: an older relay rejects these fields. The
+installer keeps existing skill files, so remove the installed
+`team-relay-requester` and `team-relay-recipient` skills and run Finish setup to
+get the new instructions.
+
+## Share your screen
+
+On macOS, choose **TR → Share my screen…** and pick an online teammate, then
+**Choose a window…** (macOS 14 or later) or **Entire screen**. They get a
+**Join** window, then see it live. A shared window can move, resize or sit behind
+others; only that window is shown. Your pointer is in the picture;
+theirs is drawn on your screen with their name. They can point, not click or
+type. A **Stop** window stays on your screen while the share is open.
+
+Both people need this version of the app. On the same network, video goes
+directly between the Macs. Otherwise the app falls back to the relay after a few
+seconds, and the window says **via relay**. That needs an updated relay with an
+HTTPS address both Macs can reach; the app refuses this route over plain HTTP. A
+reverse proxy must allow WebSocket upgrades (Caddy does by default; nginx needs
+the `Upgrade` and `Connection` headers forwarded). A share through the relay uses
+up to 8 Mbit/s in and out of the server, usually much less, and ends after two
+hours or 8 GiB.
+
+There is one viewer per share and no audio. macOS asks once for Screen Recording
+on the sharing Mac and Local Network on both. The app is ad-hoc signed, so macOS
+may ask again after you rebuild it.
+
 ## Receiver permission profiles
 
 - `read_only` — requests the strongest inspect-only mode implemented by the

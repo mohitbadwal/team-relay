@@ -78,3 +78,17 @@ func TestApprovalAuthorityFingerprintChangesWithCredentialOrPolicy(t *testing.T)
 		t.Fatal("receiver policy change did not invalidate approval authority")
 	}
 }
+
+func TestControlRequestTargetsReplyAndSession(t *testing.T) {
+	_, endpoint, body, err := controlRequestTarget(options{command: "reply", commandArgs: []string{"req_1"}, reply: "approved"})
+	if err != nil || endpoint != "/v1/requests/req_1/reply" || string(body) != `{"answer":"approved"}` {
+		t.Fatalf("reply target = %s %s err=%v", endpoint, body, err)
+	}
+	if _, _, _, err := controlRequestTarget(options{command: "reply", commandArgs: []string{"req_1"}, reply: " \n"}); err == nil {
+		t.Fatal("blank reply was accepted")
+	}
+	_, _, body, err = controlRequestTarget(options{command: "approve", commandArgs: []string{"req_1", "ask_always", "session_1"}})
+	if err != nil || string(body) != `{"level":"ask_always","session_id":"session_1"}` {
+		t.Fatalf("approve with session = %s err=%v", body, err)
+	}
+}

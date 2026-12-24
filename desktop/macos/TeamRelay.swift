@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import ScreenCaptureKit
 import ServiceManagement
 
 // A native, local-only UI. The helper receives structured input over stdin;
@@ -20,6 +22,13 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var setupBusy = false
     var menuTracking = false
     var menuSignature = ""
+    var screenHost: ScreenHost?
+    var sharingPanel: NSPanel?
+    var windowPicker: NSObject?
+    var screenViewer: ScreenViewer?
+    var hostTunnel: ScreenTunnel?
+    var viewerTunnel: ScreenTunnel?
+    var viewerWindow: NSWindow?
     var joinPage: NSStackView?
     var agentPage: NSStackView?
     var advancedPage: NSStackView?
@@ -143,7 +152,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func rebuildMenu() {
         guard !menuTracking else { return }
-        let signature = "\(running)/\(busy)/\(pending.count)/\(enrolled)"
+        let signature = "\(running)/\(busy)/\(pending.count)/\(enrolled)/\(screenHost != nil)"
         guard signature != menuSignature else { return }
         menuSignature = signature
         item.button?.title = busy ? "TR · 1" : (pending.isEmpty ? "TR" : "TR · \(pending.count)")
@@ -153,6 +162,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(NSMenuItem.separator())
         add(menu, "Requests\(pending.isEmpty ? "" : " (\(pending.count))")…", #selector(showRequests))
         add(menu, "Teammates…", #selector(showTeammates))
+        add(menu, screenHost == nil ? "Share my screen…" : "Stop sharing my screen", screenHost == nil ? #selector(chooseScreenTeammate) : #selector(stopSharing))
         add(menu, "How to send a request…", #selector(showSendHelp))
         add(menu, "Approvals I’ve saved…", #selector(showGrants))
         menu.addItem(NSMenuItem.separator())
@@ -356,9 +366,10 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func showApproval(_ notice: [String: Any]) {
+        if notice["requires_person"] as? Bool == true, let invite = ScreenInvite(notice["prompt_preview"] as? String ?? "") { showScreenInvite(notice, invite); return }
         popup?.close()
         displayedRequestID = notice["request_id"] as? String
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 350), styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 385), styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Team Relay request"; panel.level = .floating; panel.isReleasedWhenClosed = false
         let name = notice["requester_display_name"] as? String ?? "A teammate"
         let title = notice["title"] as? String ?? "Request for your agent"
@@ -376,20 +387,35 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let deny = ActionButton("Deny") { [weak self] in self?.decide(notice, action: ["deny", notice["request_id"] as? String ?? ""]) }
         deny.bezelStyle = .rounded
         let inspect = ActionButton("Read full request…") { [weak self] in self?.inspect(notice) }; inspect.bezelStyle = .rounded
+        let reply = ActionButton("Reply myself…") { [weak self] in
+            guard let self = self, let text = self.ask("Reply to \(name)", "Your agent does not run. \(name) sees that you wrote this yourself.", button: "Send reply", height: 90) else { return }
+            self.decide(notice, action: ["reply", notice["request_id"] as? String ?? ""], input: ["answer": text])
+        }
+        reply.bezelStyle = .rounded
+        let session = ActionButton("Allow with my session…") { [weak self] in
+            guard let self = self, let id = self.ask("Continue from one of your sessions", "Paste a Claude Code session ID (run /status in that session). Your agent answers from a copy of it. Anything in that session can end up in the answer, now and in later approved turns of this conversation.", button: "Allow once", height: 24) else { return }
+            self.decide(notice, action: ["approve", notice["request_id"] as? String ?? "", "ask_always", id])
+        }
+        session.bezelStyle = .rounded
+        session.isHidden = !(info["runtime"] as? String ?? "").hasPrefix("claude")
+        let forPerson = notice["requires_person"] as? Bool ?? false
         let attachments = notice["attachments"] as? [Any] ?? []
-        let body = stack([label("\(name) is asking your agent", size: 17, weight: .semibold), label(title, weight: .medium), preview,
-            label("\(attachments.count) file(s) · Your local tool rules still apply", size: 11, secondary: true), inspect, scope, row([deny, allow])])
+        let body = stack([label(forPerson ? "\(name) sent this to you" : "\(name) is asking your agent", size: 17, weight: .semibold), label(title, weight: .medium), preview,
+            label("\(attachments.count) file(s) · Your local tool rules still apply", size: 11, secondary: true), row([inspect, reply]), scope, session, row([deny, allow])])
         mount(body, in: panel, inset: 18)
-        if let button = item.button, let window = button.window, let screen = window.screen {
-            let rect = window.convertToScreen(button.frame)
-            panel.setFrameOrigin(NSPoint(x: min(max(rect.midX-205, screen.visibleFrame.minX+8), screen.visibleFrame.maxX-418), y: screen.visibleFrame.maxY-358))
-        } else { panel.center() }
+        placeBelowIcon(panel)
         popup = panel; panel.orderFrontRegardless()
     }
 
-    func decide(_ notice: [String: Any], action: [String]) {
+    func placeBelowIcon(_ panel: NSPanel) {
+        guard let button = item.button, let window = button.window, let screen = window.screen else { panel.center(); return }
+        let rect = window.convertToScreen(button.frame), size = panel.contentLayoutRect.size
+        panel.setFrameOrigin(NSPoint(x: min(max(rect.midX-size.width/2, screen.visibleFrame.minX+8), screen.visibleFrame.maxX-size.width-8), y: screen.visibleFrame.maxY-size.height-8))
+    }
+
+    func decide(_ notice: [String: Any], action: [String], input: [String: Any]? = nil) {
         popup?.close()
-        call(action) { result in
+        call(action, input: input) { result in
             if case .failure(let error) = result { self.showError(error.localizedDescription) }
             self.refresh()
         }
@@ -492,10 +518,224 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert(); alert.messageText = "Team Relay needs attention"; alert.informativeText = text; alert.alertStyle = .warning
         NSApp.activate(ignoringOtherApps: true); alert.runModal()
     }
+    func ask(_ title: String, _ body: String, button: String, height: CGFloat) -> String? {
+        let alert = NSAlert(); alert.messageText = title; alert.informativeText = body
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: height))
+        field.setAccessibilityLabel(title)
+        alert.accessoryView = field; alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: button); alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
     func confirm(_ title: String, _ body: String, button: String) -> Bool {
         let alert = NSAlert(); alert.messageText = title; alert.informativeText = body
         alert.addButton(withTitle: button); alert.addButton(withTitle: "Cancel")
         NSApp.activate(ignoringOtherApps: true); return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+// MARK: Screen sharing
+
+extension RelayApp {
+    @objc func chooseScreenTeammate() {
+        guard screenHost == nil else { return }
+        guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+            showText("Allow screen recording", "Turn on Team Relay in System Settings → Privacy & Security → Screen & System Audio Recording, then quit and reopen this menu-bar app and try again.\n\nNothing is recorded or shared until you pick a teammate and they join."); return
+        }
+        call(["teammates"]) { result in
+            switch result {
+            case .success(let value):
+                let agents = ((value as? [String: Any])?["agents"] as? [[String: Any]] ?? []).filter { $0["online"] as? Bool ?? false }
+                if agents.isEmpty { self.showText("Share my screen", "No teammates are online right now."); return }
+                let menu = NSMenu()
+                for agent in agents {
+                    let entry = NSMenuItem(title: "Share with \(agent["display_name"] as? String ?? "Teammate") · \(agent["device_name"] as? String ?? "")", action: nil, keyEquivalent: "")
+                    let choices = NSMenu()
+                    func choice(_ title: String, _ action: Selector, _ display: CGDirectDisplayID) {
+                        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+                        item.target = self; item.representedObject = agent; item.tag = Int(display); choices.addItem(item)
+                    }
+                    if #available(macOS 14.0, *) { choice("Choose a window…", #selector(self.shareWindow(_:)), 0) }
+                    for screen in NSScreen.screens { choice("Entire screen · \(screen.localizedName)", #selector(self.shareDisplay(_:)), screen.displayID) }
+                    entry.submenu = choices; menu.addItem(entry)
+                }
+                menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            case .failure(let error): self.showError(error.localizedDescription)
+            }
+        }
+    }
+
+    @objc func shareDisplay(_ sender: NSMenuItem) {
+        guard let agent = sender.representedObject as? [String: Any] else { return }
+        let display = CGDirectDisplayID(sender.tag)
+        guard let screen = NSScreen.with(display) else { showError("That display is no longer connected."); return }
+        share(with: agent, display: display, barOn: screen) { $0.capture(displayID: display) }
+    }
+
+    // The invitation goes out only after a window is chosen.
+    @available(macOS 14.0, *)
+    @objc func shareWindow(_ sender: NSMenuItem) {
+        guard screenHost == nil, let agent = sender.representedObject as? [String: Any] else { return }
+        closeWindowPicker()
+        let picker = WindowPicker { result in
+            switch result {
+            case .success(let filter?):
+                guard let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+                self.share(with: agent, display: nil, barOn: screen) { $0.capture(window: filter) }
+            case .success(nil): self.closeWindowPicker()
+            case .failure(let error): self.closeWindowPicker(); self.showError("Could not open the window picker. \(error.localizedDescription)")
+            }
+        }
+        windowPicker = picker; picker.present()
+    }
+
+    func closeWindowPicker() {
+        if #available(macOS 14.0, *) { (windowPicker as? WindowPicker)?.close() }
+        windowPicker = nil
+    }
+
+    func share(with agent: [String: Any], display: CGDirectDisplayID?, barOn screen: NSScreen, capture: @escaping (ScreenHost) -> Void) {
+        guard screenHost == nil, let target = agent["agent_id"] as? String else { return }
+        let invite: ScreenInvite
+        do { invite = try ScreenInvite() } catch { closeWindowPicker(); showError(error.localizedDescription); return }
+        let name = agent["display_name"] as? String ?? "Teammate"
+        let host = ScreenHost(invite: invite), overlay = PointerOverlay(name: name, displayID: display)
+        var requestID: String?, joined = false, over = false
+        let withdraw = { if let id = requestID, !joined { self.call(["cancel-screen-invite", id]) { _ in } } }
+        host.onReady = { port in
+            self.call(["share-screen"], input: ["target_agent_id": target, "invite": invite.text]) { result in
+                switch result {
+                case .success(let value):
+                    requestID = (value as? [String: Any])?["request_id"] as? String
+                    if over { withdraw() } else if let id = requestID { self.openHostTunnel(id, port: port) }
+                case .failure(let error): host.stop(); self.showError(error.localizedDescription)
+                }
+            }
+        }
+        host.onJoined = { throughRelay in
+            joined = true
+            if !throughRelay { self.hostTunnel?.stop(); self.hostTunnel = nil }
+            self.showSharing("\(name) can see your \(display == nil ? "window" : "screen")\(throughRelay ? " · via relay" : "")", on: screen)
+            capture(host)
+        }
+        host.onPointer = { if !over { overlay.show($0, in: $1) } }
+        host.onEnd = { reason in
+            over = true; overlay.close(); withdraw(); self.closeWindowPicker(); self.hostTunnel?.stop(); self.hostTunnel = nil
+            self.sharingPanel?.close(); self.sharingPanel = nil; self.screenHost = nil; self.rebuildMenu()
+            if let reason = reason { self.showText("Share my screen", reason) }
+        }
+        screenHost = host; rebuildMenu()
+        showSharing("Waiting for \(name) to join…", on: screen)
+        host.start()
+        // The invitation expires at the relay after ten minutes too.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak host] in if !joined { host?.stop() } }
+    }
+
+    // Waits at the relay for a teammate on another network. Without it, sharing
+    // still works on this one. A viewer who fails to join uses up the stream, so
+    // open another while the invitation is waiting.
+    func openHostTunnel(_ requestID: String, port: UInt16) {
+        weak var current: ScreenTunnel?
+        let tunnel = ScreenTunnel(helper: helper, serviceConfig: serviceConfig, arguments: [requestID, String(port)], ready: { _ in }, ended: {
+            guard let ended = current, self.hostTunnel === ended, !ended.stopped else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if self.hostTunnel === ended { self.openHostTunnel(requestID, port: port) } }
+        })
+        current = tunnel; hostTunnel = tunnel
+    }
+
+    @objc func stopSharing() { screenHost?.stop() }
+
+    // Stays on screen for as long as someone else can see it.
+    func showSharing(_ text: String, on screen: NSScreen) {
+        sharingPanel?.close()
+        let stop = ActionButton("Stop") { [weak self] in self?.stopSharing() }; stop.bezelStyle = .rounded
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 330, height: 48), styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "Team Relay screen share"; panel.level = .statusBar; panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        mount(row([label(text, weight: .medium), stop]), in: panel, inset: 10)
+        panel.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX - 165, y: screen.visibleFrame.minY + 12))
+        sharingPanel = panel; panel.orderFrontRegardless()
+    }
+
+    func showScreenInvite(_ notice: [String: Any], _ invite: ScreenInvite) {
+        popup?.close()
+        displayedRequestID = notice["request_id"] as? String
+        let name = notice["requester_display_name"] as? String ?? "A teammate"
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 135), styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel.title = "Team Relay screen share"; panel.level = .floating; panel.isReleasedWhenClosed = false
+        let join = PrimaryButton("Join") { [weak self] in self?.joinScreen(notice, invite, name: name) }
+        let decline = ActionButton("Decline") { [weak self] in self?.decide(notice, action: ["deny", notice["request_id"] as? String ?? ""]) }
+        decline.bezelStyle = .rounded
+        mount(stack([label("\(name) wants to show you their screen", size: 17, weight: .semibold),
+            label("\(name) sees where you point. You can’t click or type on their Mac.", size: 11, secondary: true), row([decline, join])]), in: panel, inset: 18)
+        placeBelowIcon(panel)
+        popup = panel; panel.orderFrontRegardless()
+    }
+
+    // Direct first: on the same network it is quicker and costs the relay
+    // nothing. Otherwise ask the relay to carry the same encrypted stream.
+    func joinScreen(_ notice: [String: Any], _ invite: ScreenInvite, name: String) {
+        popup?.close()
+        guard screenViewer == nil, viewerTunnel == nil else { showError("Close the screen you are already viewing first."); return }
+        let failed = { (reason: String) in
+            self.viewerTunnel?.stop(); self.viewerTunnel = nil
+            self.showText("Screen share", "Could not reach \(name)’s Mac. They may have stopped sharing.\n\nThrough the relay: \(reason)\n\nOn the same network, also check System Settings → Privacy & Security → Local Network on both Macs.")
+        }
+        watch(notice, invite, name: name, relayPort: nil) {
+            var tunnel: ScreenTunnel?
+            tunnel = ScreenTunnel(helper: self.helper, serviceConfig: self.serviceConfig, arguments: [notice["request_id"] as? String ?? ""], ready: { result in
+                guard let opened = tunnel, self.viewerTunnel === opened else { return }
+                tunnel = nil
+                switch result {
+                case .success(let port): self.watch(notice, invite, name: name, relayPort: port) { failed("their Mac did not answer.") }
+                case .failure(let error): failed(error.localizedDescription)
+                }
+            })
+            self.viewerTunnel = tunnel
+        }
+    }
+
+    func watch(_ notice: [String: Any], _ invite: ScreenInvite, name: String, relayPort: UInt16?, unreachable: @escaping () -> Void) {
+        let viewer = ScreenViewer(invite: invite, relayPort: relayPort)
+        let view = ScreenView(frame: NSRect(x: 0, y: 0, width: 1100, height: 688))
+        view.onPointer = { [weak viewer] in viewer?.send($0) }
+        viewer.onJoined = {
+            // Closes the invitation; the key has now been used.
+            self.decide(notice, action: ["reply", notice["request_id"] as? String ?? ""], input: ["answer": "Joined the screen share."])
+            let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+            window.title = "\(name)’s screen\(relayPort == nil ? "" : " · via relay")"; window.isReleasedWhenClosed = false; window.contentView = view
+            window.collectionBehavior = [.fullScreenPrimary]; window.delegate = self
+            self.viewerWindow = window
+            window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+        }
+        viewer.onSample = { [weak viewer, weak view] sample in
+            guard let view = view else { return }
+            if let format = CMSampleBufferGetFormatDescription(sample) {
+                let size = CMVideoFormatDescriptionGetDimensions(format)
+                view.videoSize = CGSize(width: Int(size.width), height: Int(size.height))
+            }
+            if view.video.status == .failed { view.video.flush(); viewer?.requestKeyframe() }
+            view.video.enqueue(sample)
+        }
+        viewer.onEnd = { [weak viewer] joined in
+            // Already nil or replaced when the person closed the window here.
+            guard let viewer = viewer, self.screenViewer === viewer else { return }
+            self.screenViewer = nil; self.viewerWindow?.close(); self.viewerWindow = nil
+            if !joined { unreachable(); return }
+            self.viewerTunnel?.stop(); self.viewerTunnel = nil
+            self.showText("Screen share", "The screen share has ended.")
+        }
+        screenViewer = viewer; viewer.start()
+    }
+}
+
+extension RelayApp: NSWindowDelegate {
+    func windowWillClose(_ notification: Notification) {
+        guard notification.object as? NSWindow === viewerWindow, let viewer = screenViewer else { return }
+        screenViewer = nil; viewerWindow = nil; viewer.stop()
+        viewerTunnel?.stop(); viewerTunnel = nil
     }
 }
 
@@ -536,7 +776,12 @@ final class ActionPopup: NSPopUpButton {
     @objc func changed() { onChange?() }
 }
 
-let application = NSApplication.shared
-let delegate = RelayApp()
-application.delegate = delegate
-application.run()
+@main
+enum Main {
+    static let delegate = RelayApp()
+    static func main() {
+        let application = NSApplication.shared
+        application.delegate = delegate
+        application.run()
+    }
+}

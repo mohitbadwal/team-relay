@@ -12,6 +12,15 @@ const (
 	MaxRequestPayloadBytes = int64(2 * 1024 * 1024)
 	MaxPromptBytes         = 32 * 1024
 	MaxTitleBytes          = 200
+
+	// CapabilityPersonReply is advertised by receivers that keep a
+	// RequiresPerson request away from standing grants. The relay refuses such a
+	// request for any other receiver, which would otherwise auto-run it.
+	CapabilityPersonReply = "person-reply"
+
+	// ScreenInvitePrefix starts a RequiresPerson prompt that carries a one-use
+	// screen-share key. Apps show a Join button; agents never see the message.
+	ScreenInvitePrefix = "team-relay-screen:v2:"
 )
 
 // PermissionMode is the access requested by a sender or configured by a
@@ -160,6 +169,9 @@ type CreateRequest struct {
 	Attachments      []AttachmentInput `json:"attachments,omitempty"`
 	ExpiresInSeconds int               `json:"expires_in_seconds,omitempty"`
 	IdempotencyKey   string            `json:"idempotency_key"`
+	// RequiresPerson can only narrow approval: no standing grant matches, so
+	// the recipient personally replies, approves an agent run, or denies.
+	RequiresPerson bool `json:"requires_person,omitempty"`
 }
 
 type Request struct {
@@ -181,6 +193,8 @@ type Request struct {
 	Status               RequestStatus        `json:"status"`
 	Answer               string               `json:"answer,omitempty"`
 	Error                string               `json:"error,omitempty"`
+	RequiresPerson       bool                 `json:"requires_person,omitempty"`
+	AnsweredByPerson     bool                 `json:"answered_by_person,omitempty"`
 	CreatedAt            time.Time            `json:"created_at"`
 	UpdatedAt            time.Time            `json:"updated_at"`
 	ExpiresAt            time.Time            `json:"expires_at"`
@@ -205,6 +219,7 @@ type RequestNotice struct {
 	CreatedAt            time.Time            `json:"created_at"`
 	ExpiresAt            time.Time            `json:"expires_at"`
 	ResumesSession       bool                 `json:"resumes_session,omitempty"`
+	RequiresPerson       bool                 `json:"requires_person,omitempty"`
 }
 
 type ExecutionPayload struct {
@@ -265,6 +280,9 @@ type ResultPayload struct {
 	Answer           string            `json:"answer,omitempty"`
 	Error            string            `json:"error,omitempty"`
 	ResultFiles      []AttachmentInput `json:"result_files,omitempty"`
+	// AnsweredByPerson is set by the receiver, never by the runtime, when the
+	// recipient typed the answer and no agent ran.
+	AnsweredByPerson bool `json:"answered_by_person,omitempty"`
 }
 
 type MutationResponse struct {
