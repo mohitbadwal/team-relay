@@ -26,6 +26,8 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var sharingPanel: NSPanel?
     var windowPicker: NSObject?
     var screenViewer: ScreenViewer?
+    var hostTunnel: ScreenTunnel?
+    var viewerTunnel: ScreenTunnel?
     var viewerWindow: NSWindow?
     var joinPage: NSStackView?
     var agentPage: NSStackView?
@@ -602,24 +604,25 @@ extension RelayApp {
         let host = ScreenHost(invite: invite), overlay = PointerOverlay(name: name, displayID: display)
         var requestID: String?, joined = false, over = false
         let withdraw = { if let id = requestID, !joined { self.call(["cancel-screen-invite", id]) { _ in } } }
-        host.onReady = {
+        host.onReady = { port in
             self.call(["share-screen"], input: ["target_agent_id": target, "invite": invite.text]) { result in
                 switch result {
                 case .success(let value):
                     requestID = (value as? [String: Any])?["request_id"] as? String
-                    if over { withdraw() }
+                    if over { withdraw() } else if let id = requestID { self.openHostTunnel(id, port: port) }
                 case .failure(let error): host.stop(); self.showError(error.localizedDescription)
                 }
             }
         }
-        host.onJoined = {
+        host.onJoined = { throughRelay in
             joined = true
-            self.showSharing("\(name) can see your \(display == nil ? "window" : "screen")", on: screen)
+            if !throughRelay { self.hostTunnel?.stop(); self.hostTunnel = nil }
+            self.showSharing("\(name) can see your \(display == nil ? "window" : "screen")\(throughRelay ? " · via relay" : "")", on: screen)
             capture(host)
         }
         host.onPointer = { if !over { overlay.show($0, in: $1) } }
         host.onEnd = { reason in
-            over = true; overlay.close(); withdraw(); self.closeWindowPicker()
+            over = true; overlay.close(); withdraw(); self.closeWindowPicker(); self.hostTunnel?.stop(); self.hostTunnel = nil
             self.sharingPanel?.close(); self.sharingPanel = nil; self.screenHost = nil; self.rebuildMenu()
             if let reason = reason { self.showText("Share my screen", reason) }
         }
@@ -628,6 +631,18 @@ extension RelayApp {
         host.start()
         // The invitation expires at the relay after ten minutes too.
         DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak host] in if !joined { host?.stop() } }
+    }
+
+    // Waits at the relay for a teammate on another network. Without it, sharing
+    // still works on this one. A viewer who fails to join uses up the stream, so
+    // open another while the invitation is waiting.
+    func openHostTunnel(_ requestID: String, port: UInt16) {
+        weak var current: ScreenTunnel?
+        let tunnel = ScreenTunnel(helper: helper, serviceConfig: serviceConfig, arguments: [requestID, String(port)], ready: { _ in }, ended: {
+            guard let ended = current, self.hostTunnel === ended, !ended.stopped else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if self.hostTunnel === ended { self.openHostTunnel(requestID, port: port) } }
+        })
+        current = tunnel; hostTunnel = tunnel
     }
 
     @objc func stopSharing() { screenHost?.stop() }
@@ -659,17 +674,38 @@ extension RelayApp {
         popup = panel; panel.orderFrontRegardless()
     }
 
+    // Direct first: on the same network it is quicker and costs the relay
+    // nothing. Otherwise ask the relay to carry the same encrypted stream.
     func joinScreen(_ notice: [String: Any], _ invite: ScreenInvite, name: String) {
         popup?.close()
-        guard screenViewer == nil else { showError("Close the screen you are already viewing first."); return }
-        let viewer = ScreenViewer(invite: invite)
+        guard screenViewer == nil, viewerTunnel == nil else { showError("Close the screen you are already viewing first."); return }
+        let failed = { (reason: String) in
+            self.viewerTunnel?.stop(); self.viewerTunnel = nil
+            self.showText("Screen share", "Could not reach \(name)’s Mac. They may have stopped sharing.\n\nThrough the relay: \(reason)\n\nOn the same network, also check System Settings → Privacy & Security → Local Network on both Macs.")
+        }
+        watch(notice, invite, name: name, relayPort: nil) {
+            var tunnel: ScreenTunnel?
+            tunnel = ScreenTunnel(helper: self.helper, serviceConfig: self.serviceConfig, arguments: [notice["request_id"] as? String ?? ""], ready: { result in
+                guard let opened = tunnel, self.viewerTunnel === opened else { return }
+                tunnel = nil
+                switch result {
+                case .success(let port): self.watch(notice, invite, name: name, relayPort: port) { failed("their Mac did not answer.") }
+                case .failure(let error): failed(error.localizedDescription)
+                }
+            })
+            self.viewerTunnel = tunnel
+        }
+    }
+
+    func watch(_ notice: [String: Any], _ invite: ScreenInvite, name: String, relayPort: UInt16?, unreachable: @escaping () -> Void) {
+        let viewer = ScreenViewer(invite: invite, relayPort: relayPort)
         let view = ScreenView(frame: NSRect(x: 0, y: 0, width: 1100, height: 688))
         view.onPointer = { [weak viewer] in viewer?.send($0) }
         viewer.onJoined = {
             // Closes the invitation; the key has now been used.
             self.decide(notice, action: ["reply", notice["request_id"] as? String ?? ""], input: ["answer": "Joined the screen share."])
             let window = NSWindow(contentRect: view.frame, styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
-            window.title = "\(name)’s screen"; window.isReleasedWhenClosed = false; window.contentView = view
+            window.title = "\(name)’s screen\(relayPort == nil ? "" : " · via relay")"; window.isReleasedWhenClosed = false; window.contentView = view
             window.collectionBehavior = [.fullScreenPrimary]; window.delegate = self
             self.viewerWindow = window
             window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
@@ -683,11 +719,13 @@ extension RelayApp {
             if view.video.status == .failed { view.video.flush(); viewer?.requestKeyframe() }
             view.video.enqueue(sample)
         }
-        viewer.onEnd = { [weak viewer] reason in
+        viewer.onEnd = { [weak viewer] joined in
             // Already nil or replaced when the person closed the window here.
             guard let viewer = viewer, self.screenViewer === viewer else { return }
             self.screenViewer = nil; self.viewerWindow?.close(); self.viewerWindow = nil
-            self.showText("Screen share", reason)
+            if !joined { unreachable(); return }
+            self.viewerTunnel?.stop(); self.viewerTunnel = nil
+            self.showText("Screen share", "The screen share has ended.")
         }
         screenViewer = viewer; viewer.start()
     }
@@ -697,6 +735,7 @@ extension RelayApp: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === viewerWindow, let viewer = screenViewer else { return }
         screenViewer = nil; viewerWindow = nil; viewer.stop()
+        viewerTunnel?.stop(); viewerTunnel = nil
     }
 }
 

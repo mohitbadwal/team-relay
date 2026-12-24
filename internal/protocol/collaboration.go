@@ -20,7 +20,7 @@ const (
 
 	// ScreenInvitePrefix starts a RequiresPerson prompt that carries a one-use
 	// screen-share key. Apps show a Join button; agents never see the message.
-	ScreenInvitePrefix = "team-relay-screen:v1:"
+	ScreenInvitePrefix = "team-relay-screen:v2:"
 )
 
 // PermissionMode is the access requested by a sender or configured by a

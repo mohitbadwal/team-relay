@@ -200,19 +200,30 @@ filesystem or same-user process isolation.
 
 The sharing Mac creates a random 256-bit key and sends it in a `requires_person`
 message, so no standing grant can accept it. `read_teammate_messages` omits it.
-Video and pointer positions then travel directly between the Macs over TLS 1.2
-with that pre-shared key. Nothing is captured until a viewer proves the key; the
-first viewer ends listening, and an unused invitation expires in ten minutes.
-The invitation has no address: the viewer finds a random Bonjour service name on
-the local network, so a teammate cannot direct the app to another host.
+Video and pointer positions then travel between the Macs over TLS 1.2 with that
+pre-shared key and an ephemeral (ECDHE) exchange, so a recorded stream stays
+unreadable to someone who obtains the key later. Nothing is captured until a
+viewer proves the key; the first viewer ends listening, and an unused invitation
+expires in ten minutes. The invitation has no address: the viewer finds a random
+Bonjour service name on the local network, so a teammate cannot direct the app
+to another host.
 
-The viewer can send only pointer positions and a request for a full picture.
-Team Relay's own windows are left out of the picture; every other window and
-notification on a shared display is visible. Sharing one window shows only that
-window. The relay administrator, or
-anyone who can read traffic to a relay used over plain HTTP, can read the key. On
-the same network they could join first or decrypt a recorded share, because this
-TLS mode has no forward secrecy. Use HTTPS for the relay.
+If that fails, the same TLS stream runs through the relay. The relay joins only
+the authenticated requester and target devices of that waiting invitation, one
+connection each, and copies bytes without storing or logging them. Revoking
+either device ends the share. Limits: 32 shares per relay, two per sharing
+device, two hours, and 8 GiB each. Clients refuse this route unless the relay
+address is HTTPS or loopback. The device credential stays in the bundled helper.
+
+The viewer can send only pointer positions, receipts, and a request for a full
+picture. Team Relay's own windows are left out of the picture; every other window
+and notification on a shared display is visible. Sharing one window shows only
+that window.
+
+The relay delivers the key, so its administrator, or anyone who can read traffic
+to a relay used over plain HTTP, can read it. While an invitation is waiting,
+they could use it to join first or sit between the two Macs. Use HTTPS and a
+relay both people trust. There is no code for the two people to compare yet.
 
 ## Known preview limitations
 
