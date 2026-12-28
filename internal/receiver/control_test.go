@@ -25,6 +25,8 @@ type fakeApprovalController struct {
 	grants    []ApprovalGrant
 	revoked   string
 	denied    string
+	session   string
+	reply     string
 }
 
 func (f *fakeApprovalController) ControlBusy() bool        { return f.busy }
@@ -42,6 +44,14 @@ func (f *fakeApprovalController) Approve(_ context.Context, requestID string, le
 	f.approved = requestID
 	f.level = level
 	return ApprovalResult{RequestID: requestID, Status: protocol.StatusAccepted, Level: level}, nil
+}
+func (f *fakeApprovalController) ApproveWithSession(ctx context.Context, requestID string, level ApprovalLevel, sessionID string) (ApprovalResult, error) {
+	f.session = sessionID
+	return f.Approve(ctx, requestID, level)
+}
+func (f *fakeApprovalController) Reply(_ context.Context, _ string, answer string) error {
+	f.reply = answer
+	return nil
 }
 func (f *fakeApprovalController) ApprovalGrants() ([]ApprovalGrant, error) {
 	return append([]ApprovalGrant(nil), f.grants...), nil
@@ -68,6 +78,22 @@ func TestControlServerExposesScopedApprovalsAndGrantRevocation(t *testing.T) {
 	control.server.Handler.ServeHTTP(response, request)
 	if response.Code != http.StatusAccepted || controller.approved != "req_1" || controller.level != ApprovalLevelConversation30m {
 		t.Fatalf("scoped approve response = %d %s, approved=%q level=%q", response.Code, response.Body.String(), controller.approved, controller.level)
+	}
+
+	for path, body := range map[string]string{
+		"approve": `{"level":"ask_always","session_id":"session_1"}`,
+		"reply":   `{"answer":"approved"}`,
+	} {
+		request = httptest.NewRequest(http.MethodPost, "/v1/requests/req_1/"+path, bytes.NewBufferString(body))
+		request.Header.Set("Authorization", "Bearer local-secret")
+		response = httptest.NewRecorder()
+		control.server.Handler.ServeHTTP(response, request)
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("%s response = %d %s", path, response.Code, response.Body.String())
+		}
+	}
+	if controller.session != "session_1" || controller.reply != "approved" {
+		t.Fatalf("session = %q, reply = %q", controller.session, controller.reply)
 	}
 
 	request = httptest.NewRequest(http.MethodGet, "/v1/approval-grants", nil)

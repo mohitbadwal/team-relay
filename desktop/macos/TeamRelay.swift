@@ -358,7 +358,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func showApproval(_ notice: [String: Any]) {
         popup?.close()
         displayedRequestID = notice["request_id"] as? String
-        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 350), styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
+        let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 410, height: 385), styleMask: [.titled, .closable, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = "Team Relay request"; panel.level = .floating; panel.isReleasedWhenClosed = false
         let name = notice["requester_display_name"] as? String ?? "A teammate"
         let title = notice["title"] as? String ?? "Request for your agent"
@@ -376,20 +376,32 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let deny = ActionButton("Deny") { [weak self] in self?.decide(notice, action: ["deny", notice["request_id"] as? String ?? ""]) }
         deny.bezelStyle = .rounded
         let inspect = ActionButton("Read full request…") { [weak self] in self?.inspect(notice) }; inspect.bezelStyle = .rounded
+        let reply = ActionButton("Reply myself…") { [weak self] in
+            guard let self = self, let text = self.ask("Reply to \(name)", "Your agent does not run. \(name) sees that you wrote this yourself.", button: "Send reply", height: 90) else { return }
+            self.decide(notice, action: ["reply", notice["request_id"] as? String ?? ""], input: ["answer": text])
+        }
+        reply.bezelStyle = .rounded
+        let session = ActionButton("Allow with my session…") { [weak self] in
+            guard let self = self, let id = self.ask("Continue from one of your sessions", "Paste a Claude Code session ID (run /status in that session). Your agent answers from a copy of it. Anything in that session can end up in the answer, now and in later approved turns of this conversation.", button: "Allow once", height: 24) else { return }
+            self.decide(notice, action: ["approve", notice["request_id"] as? String ?? "", "ask_always", id])
+        }
+        session.bezelStyle = .rounded
+        session.isHidden = !(info["runtime"] as? String ?? "").hasPrefix("claude")
+        let forPerson = notice["requires_person"] as? Bool ?? false
         let attachments = notice["attachments"] as? [Any] ?? []
-        let body = stack([label("\(name) is asking your agent", size: 17, weight: .semibold), label(title, weight: .medium), preview,
-            label("\(attachments.count) file(s) · Your local tool rules still apply", size: 11, secondary: true), inspect, scope, row([deny, allow])])
+        let body = stack([label(forPerson ? "\(name) sent this to you" : "\(name) is asking your agent", size: 17, weight: .semibold), label(title, weight: .medium), preview,
+            label("\(attachments.count) file(s) · Your local tool rules still apply", size: 11, secondary: true), row([inspect, reply]), scope, session, row([deny, allow])])
         mount(body, in: panel, inset: 18)
         if let button = item.button, let window = button.window, let screen = window.screen {
             let rect = window.convertToScreen(button.frame)
-            panel.setFrameOrigin(NSPoint(x: min(max(rect.midX-205, screen.visibleFrame.minX+8), screen.visibleFrame.maxX-418), y: screen.visibleFrame.maxY-358))
+            panel.setFrameOrigin(NSPoint(x: min(max(rect.midX-205, screen.visibleFrame.minX+8), screen.visibleFrame.maxX-418), y: screen.visibleFrame.maxY-393))
         } else { panel.center() }
         popup = panel; panel.orderFrontRegardless()
     }
 
-    func decide(_ notice: [String: Any], action: [String]) {
+    func decide(_ notice: [String: Any], action: [String], input: [String: Any]? = nil) {
         popup?.close()
-        call(action) { result in
+        call(action, input: input) { result in
             if case .failure(let error) = result { self.showError(error.localizedDescription) }
             self.refresh()
         }
@@ -491,6 +503,17 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func showError(_ text: String) {
         let alert = NSAlert(); alert.messageText = "Team Relay needs attention"; alert.informativeText = text; alert.alertStyle = .warning
         NSApp.activate(ignoringOtherApps: true); alert.runModal()
+    }
+    func ask(_ title: String, _ body: String, button: String, height: CGFloat) -> String? {
+        let alert = NSAlert(); alert.messageText = title; alert.informativeText = body
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: height))
+        field.setAccessibilityLabel(title)
+        alert.accessoryView = field; alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: button); alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
     func confirm(_ title: String, _ body: String, button: String) -> Bool {
         let alert = NSAlert(); alert.messageText = title; alert.informativeText = body

@@ -11,6 +11,10 @@ Bundled adapters:
 - `external` — a fixed recipient-configured executable implementing
   `team-relay-runner/v1`.
 
+Only `claude-code` can continue a copy of a session the recipient already has.
+`codex` and `external` refuse an attached session and never fall back to a fresh
+one.
+
 The requester chooses a teammate. Only the recipient chooses runtime, binary,
 model, policy, environment, MCPs, and working directories. The model setting is
 an optional override. When blank, Claude Code and external runners use their

@@ -269,6 +269,9 @@ func (s *RedisStore) CreateRequest(ctx context.Context, principal auth.Principal
 	if !target.AcceptingRequests {
 		return protocol.MutationResponse{}, protocol.RequestNotice{}, false, fmt.Errorf("%w: target agent is not accepting requests", ErrConflict)
 	}
+	if input.RequiresPerson && !containsAllFold(target.Capabilities, []string{protocol.CapabilityPersonReply}) {
+		return protocol.MutationResponse{}, protocol.RequestNotice{}, false, fmt.Errorf("%w: the target's Team Relay version cannot hold a message for a person; ask them to update", ErrConflict)
+	}
 	requester, err := s.readAgent(ctx, principal.OrganizationID, principal.AgentID)
 	if err != nil {
 		return protocol.MutationResponse{}, protocol.RequestNotice{}, false, fmt.Errorf("caller must publish a heartbeat before sending: %w", err)
@@ -296,6 +299,7 @@ func (s *RedisStore) CreateRequest(ctx context.Context, principal auth.Principal
 		PromptSHA256:         hex.EncodeToString(promptDigest[:]),
 		RequestedAccess:      input.RequestedAccess,
 		Attachments:          descriptors,
+		RequiresPerson:       input.RequiresPerson,
 		Status:               protocol.StatusAwaitingApproval,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -614,7 +618,7 @@ func (s *RedisStore) SubmitResult(ctx context.Context, principal auth.Principal,
 			return protocol.MutationResponse{}, fmt.Errorf("%w: completed results cannot include an error", ErrInvalid)
 		}
 	case protocol.StatusFailed, protocol.StatusCancelled:
-		if result.Answer != "" || len(result.ResultFiles) > 0 {
+		if result.Answer != "" || len(result.ResultFiles) > 0 || result.AnsweredByPerson {
 			return protocol.MutationResponse{}, fmt.Errorf("%w: failed or cancelled results cannot include an answer or files", ErrInvalid)
 		}
 	}
@@ -668,6 +672,7 @@ func (s *RedisStore) SubmitResult(ctx context.Context, principal auth.Principal,
 		}
 		stored.Request.Status = result.State
 		stored.Request.Answer = result.Answer
+		stored.Request.AnsweredByPerson = result.AnsweredByPerson
 		stored.Request.Error = result.Error
 		stored.Request.ResultFiles = descriptors
 		stored.ResultDigest = resultDigest
@@ -1060,6 +1065,7 @@ func notice(request protocol.Request) protocol.RequestNotice {
 		Title:                request.Title, PromptPreview: request.PromptPreview, PromptBytes: request.PromptBytes,
 		PromptSHA256: request.PromptSHA256, RequestedAccess: request.RequestedAccess,
 		Attachments: request.Attachments, CreatedAt: request.CreatedAt, ExpiresAt: request.ExpiresAt,
+		RequiresPerson: request.RequiresPerson,
 	}
 }
 

@@ -18,7 +18,10 @@ import (
 )
 
 const (
-	mutationStoreVersion               = 3
+	// Version 4 added Reply. An older receiver must refuse the file: ignoring
+	// Reply would run the agent on a request its owner answered by hand.
+	mutationStoreVersion               = 4
+	noticeBoundMutationStoreVersion    = 3
 	legacyMutationStoreVersion         = 1
 	authorityBoundMutationStoreVersion = 2
 	approvedNoticeBindingVersion       = 1
@@ -55,11 +58,13 @@ type mutationRecord struct {
 	// and SHA-256 digest, never the prompt itself. The current inbox notice and
 	// the post-approval execution payload must both match this record before the
 	// relay can be marked running.
-	ApprovedNotice   *approvedNoticeBinding  `json:"approved_notice,omitempty"`
-	ExecutionClaimID string                  `json:"execution_claim_id,omitempty"`
-	Phase            mutationPhase           `json:"phase"`
-	Result           *protocol.ResultPayload `json:"result,omitempty"`
-	UpdatedAt        time.Time               `json:"updated_at"`
+	ApprovedNotice   *approvedNoticeBinding `json:"approved_notice,omitempty"`
+	ExecutionClaimID string                 `json:"execution_claim_id,omitempty"`
+	// Reply is the answer the recipient typed. When set, no runtime ever starts.
+	Reply     string                  `json:"reply,omitempty"`
+	Phase     mutationPhase           `json:"phase"`
+	Result    *protocol.ResultPayload `json:"result,omitempty"`
+	UpdatedAt time.Time               `json:"updated_at"`
 }
 
 // approvedNoticeBinding is safe to persist beside PendingStore: it contains
@@ -217,6 +222,7 @@ func (s *mutationStore) reloadLocked() error {
 		return fmt.Errorf("parse receiver mutation store: %w", err)
 	}
 	if snapshot.Version != mutationStoreVersion &&
+		snapshot.Version != noticeBoundMutationStoreVersion &&
 		snapshot.Version != authorityBoundMutationStoreVersion &&
 		snapshot.Version != legacyMutationStoreVersion {
 		return fmt.Errorf("unsupported receiver mutation store version %d", snapshot.Version)
@@ -290,6 +296,9 @@ func validateMutationRecordWithLegacy(record mutationRecord, allowLegacyAuthorit
 	}
 	if record.ExecutionClaimID != "" && !validLocalOpaqueID(record.ExecutionClaimID, "claim_") {
 		return errors.New("receiver mutation contains an invalid execution claim")
+	}
+	if record.Reply != "" && (record.Decision != protocol.DecisionAllowOnce || record.ApprovalLevel != ApprovalLevelAskAlways) {
+		return errors.New("a person's reply must belong to a single Allow Once decision")
 	}
 	hasAuthorityFingerprint := record.ApprovalAuthorityFingerprint != ""
 	hasRecipientAgent := record.ApprovalRecipientAgentID != ""

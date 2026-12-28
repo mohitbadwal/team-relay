@@ -254,6 +254,50 @@ func TestHTTPRelayApprovalAttachmentResultAndFollowUp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	message := protocol.CreateRequest{
+		TargetAgentID: target.agentID, Title: "Sign-off", Prompt: "Can I merge?",
+		ExpiresInSeconds: 600, IdempotencyKey: "http-e2e-person", RequiresPerson: true,
+	}
+	// A receiver that never advertised support could auto-run it.
+	assertRelayError(t, func() error { _, err := requesterClient.CreateRequest(ctx, message); return err }, http.StatusConflict, "conflict")
+	if _, err := targetClient.Heartbeat(ctx, protocol.AgentHeartbeat{
+		DisplayName: "Recipient", Availability: protocol.AvailabilityAvailable, AcceptingRequests: true,
+		Runtime:        protocol.RuntimeDescriptor{ID: "claude-code", DisplayName: "claude-code"},
+		PermissionMode: protocol.PermissionReadOnly, Capabilities: []string{protocol.CapabilityPersonReply},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	personal, err := requesterClient.CreateRequest(ctx, message)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox, err := targetClient.Inbox(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked := false
+	for _, notice := range inbox.Requests {
+		marked = marked || notice.RequestID == personal.RequestID && notice.RequiresPerson
+	}
+	if !marked {
+		t.Fatalf("recipient was not told the request needs a person: %#v", inbox.Requests)
+	}
+	allowDecision.DecisionID = "decision_" + strings.Repeat("c", 64)
+	if _, err := targetClient.Decide(ctx, personal.RequestID, allowDecision); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := targetClient.MarkRunning(ctx, personal.RequestID, integrationClaimA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := targetClient.SubmitResult(ctx, personal.RequestID, protocol.ResultPayload{
+		ExecutionClaimID: integrationClaimA, State: protocol.StatusCompleted, Answer: "Yes", AnsweredByPerson: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	answered, err := requesterClient.GetRequest(ctx, personal.RequestID)
+	if err != nil || !answered.AnsweredByPerson || answered.Answer != "Yes" || completed.AnsweredByPerson {
+		t.Fatalf("person's answer was not attributed: %#v, %v", answered, err)
+	}
 	if followUp.RequestID == created.RequestID || followUp.Status != protocol.StatusAwaitingApproval {
 		t.Fatalf("follow-up did not require a fresh per-request decision: %#v", followUp)
 	}

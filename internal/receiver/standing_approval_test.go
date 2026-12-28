@@ -624,7 +624,7 @@ func TestCrashRecoveryDoesNotResurrectLocallyRevokedStandingGrant(t *testing.T) 
 		t.Fatal(err)
 	}
 	grantID := stableApprovalGrantID(service.approvalAuthority, ApprovalLevelTeammateAlways, candidate)
-	operation, _, err := service.prepareDecision(notice, protocol.DecisionAllowOnce, ApprovalLevelTeammateAlways, grantID, false)
+	operation, _, err := service.prepareDecision(notice, protocol.DecisionAllowOnce, ApprovalLevelTeammateAlways, grantID, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -174,7 +174,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 			Availability:      protocol.AvailabilityAvailable,
 			AcceptingRequests: config.AcceptingRequests,
 			PermissionMode:    protocol.PermissionMode(config.Controller.ConfiguredPolicy().Mode),
-			Capabilities:      append([]string(nil), config.Capabilities...),
+			Capabilities:      append([]string{protocol.CapabilityPersonReply}, config.Capabilities...),
 			WorkspaceAliases:  aliases,
 		},
 		interval:            config.HeartbeatInterval,
@@ -549,7 +549,7 @@ func (s *Service) allowOnceWithApprovalForNotice(ctx context.Context, requestID 
 	if !hasPreparedOperation && s.hasActiveExecution() {
 		return protocol.StatusAwaitingApproval, errReceiverBusy
 	}
-	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionAllowOnce, level, grantID, grantPersisted)
+	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionAllowOnce, level, grantID, grantPersisted, "")
 	if err != nil {
 		return "", err
 	}
@@ -589,6 +589,69 @@ func (s *Service) Approve(ctx context.Context, requestID string, level ApprovalL
 	}
 	s.approvalDecisionMu.Lock()
 	defer s.approvalDecisionMu.Unlock()
+	return s.approveLocked(ctx, requestID, level)
+}
+
+// ApproveWithSession approves a request and has the runtime continue a copy of
+// one of the recipient's own sessions, so the answer has the context of the
+// work it is about. Later approved turns in the conversation continue that copy.
+func (s *Service) ApproveWithSession(ctx context.Context, requestID string, level ApprovalLevel, sessionID string) (ApprovalResult, error) {
+	requestID = strings.TrimSpace(requestID)
+	if !level.Valid() {
+		return ApprovalResult{}, fmt.Errorf("approval level %q is invalid", level)
+	}
+	s.approvalDecisionMu.Lock()
+	defer s.approvalDecisionMu.Unlock()
+	record, ok := s.pending.Get(requestID)
+	if !ok || record.Notice.Status != protocol.StatusAwaitingApproval {
+		return ApprovalResult{}, fmt.Errorf("request %q is not awaiting approval", requestID)
+	}
+	if s.hasActiveExecution() {
+		return ApprovalResult{}, errReceiverBusy
+	}
+	undo, err := s.controller.AttachSession(record.Notice.ConversationID, sessionID)
+	if err != nil {
+		return ApprovalResult{}, fmt.Errorf("attach session: %w", err)
+	}
+	result, err := s.approveLocked(ctx, requestID, level)
+	if err != nil {
+		// A journaled approval is retried and still needs the session. Otherwise
+		// nothing was approved, so the session must not stay exposed.
+		if _, journaled := s.mutations.Get(requestID); !journaled {
+			err = errors.Join(err, undo())
+		}
+	}
+	return result, err
+}
+
+// Reply answers a request in the recipient's own words. It uses the ordinary
+// decision, claim, and result path, but the runtime never starts and requested
+// workspaces and attachments are never opened.
+func (s *Service) Reply(ctx context.Context, requestID, answer string) error {
+	requestID, answer = strings.TrimSpace(requestID), strings.TrimSpace(answer)
+	if answer == "" || len(answer) > relayruntime.MaxFinalTextBytes {
+		return fmt.Errorf("reply must contain between 1 and %d bytes", relayruntime.MaxFinalTextBytes)
+	}
+	s.approvalDecisionMu.Lock()
+	defer s.approvalDecisionMu.Unlock()
+	record, ok := s.pending.Get(requestID)
+	if !ok || record.Notice.Status != protocol.StatusAwaitingApproval {
+		return fmt.Errorf("request %q is not awaiting a reply", requestID)
+	}
+	// An active runtime shares this user's identity and must not be able to
+	// speak as the person.
+	if s.hasActiveExecution() {
+		return errReceiverBusy
+	}
+	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionAllowOnce, ApprovalLevelAskAlways, "", false, answer)
+	if err != nil {
+		return err
+	}
+	_, err = s.commitAllowOnce(ctx, requestID, operation)
+	return err
+}
+
+func (s *Service) approveLocked(ctx context.Context, requestID string, level ApprovalLevel) (ApprovalResult, error) {
 	record, ok := s.pending.Get(requestID)
 	if !ok {
 		return ApprovalResult{}, fmt.Errorf("request %q is not pending", requestID)
@@ -624,7 +687,7 @@ func (s *Service) Approve(ctx context.Context, requestID string, level ApprovalL
 		return ApprovalResult{}, err
 	}
 	plannedGrantID := stableApprovalGrantID(authority, level, candidate)
-	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionAllowOnce, level, plannedGrantID, false)
+	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionAllowOnce, level, plannedGrantID, false, "")
 	if err != nil {
 		return ApprovalResult{}, err
 	}
@@ -791,7 +854,7 @@ func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestN
 	// reconciliation snapshot supplied by the caller. A later replacement is
 	// also detected by allowOnceWithApprovalForNotice and commitAllowOnce.
 	current, ok := s.pending.Get(notice.RequestID)
-	if !ok || current.Notice.Status != protocol.StatusAwaitingApproval {
+	if !ok || current.Notice.Status != protocol.StatusAwaitingApproval || current.Notice.RequiresPerson {
 		return
 	}
 	candidate, err := approvalCandidateForNotice(current.Notice)
@@ -842,7 +905,7 @@ func (s *Service) Deny(ctx context.Context, requestID string) error {
 	if record.Notice.Status != protocol.StatusAwaitingApproval {
 		return fmt.Errorf("request %q is %s and can no longer be denied", requestID, record.Notice.Status)
 	}
-	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionDeny, "", "", false)
+	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionDeny, "", "", false, "")
 	if err != nil {
 		return err
 	}
@@ -863,7 +926,7 @@ func (s *Service) Deny(ctx context.Context, requestID string) error {
 	return s.mutations.Remove(requestID)
 }
 
-func (s *Service) prepareDecision(notice protocol.RequestNotice, decision protocol.Decision, level ApprovalLevel, grantID string, grantPersisted bool) (mutationRecord, bool, error) {
+func (s *Service) prepareDecision(notice protocol.RequestNotice, decision protocol.Decision, level ApprovalLevel, grantID string, grantPersisted bool, reply string) (mutationRecord, bool, error) {
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 	var authority ApprovalAuthority
@@ -885,7 +948,7 @@ func (s *Service) prepareDecision(notice protocol.RequestNotice, decision protoc
 			existingLevel = ApprovalLevelAskAlways
 		}
 		if existing.ConversationID != notice.ConversationID || existing.Decision != decision || existing.DecisionID == "" ||
-			existingLevel != level || existing.ApprovalGrantID != grantID {
+			existingLevel != level || existing.ApprovalGrantID != grantID || existing.Reply != reply {
 			return mutationRecord{}, true, fmt.Errorf("request %q already has a different durable receiver operation", notice.RequestID)
 		}
 		if decision == protocol.DecisionAllowOnce {
@@ -907,7 +970,7 @@ func (s *Service) prepareDecision(notice protocol.RequestNotice, decision protoc
 		RequestID: notice.RequestID, ConversationID: notice.ConversationID,
 		DecisionID: decisionID, Decision: decision, ApprovalLevel: level,
 		ApprovalGrantID: grantID, ApprovalGrantPersisted: grantPersisted,
-		Phase: mutationDecisionPrepared,
+		Reply: reply, Phase: mutationDecisionPrepared,
 	}
 	if decision == protocol.DecisionAllowOnce {
 		operation.ApprovalAuthorityFingerprint = authority.Fingerprint
@@ -1400,6 +1463,28 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 	mutationState, mutationErr := mutationStatus(mutation, requestID)
 	if mutationErr != nil || mutationState != protocol.StatusRunning {
 		s.logger.Error("mark request running returned unexpected state", "request_id", requestID)
+		return
+	}
+	if operation.Reply != "" {
+		// Nothing runs, so go straight to the prepared result. A crash on either
+		// side of this write is safe to retry.
+		operation, err = s.mutations.Update(requestID, func(current *mutationRecord) error {
+			if current.ExecutionClaimID != executionClaimID || current.Phase != mutationClaimPrepared || current.Reply == "" {
+				return errors.New("durable claim changed before the reply was prepared")
+			}
+			current.Phase = mutationResultPrepared
+			current.Result = &protocol.ResultPayload{
+				ExecutionClaimID: executionClaimID, State: protocol.StatusCompleted,
+				Answer: relayruntime.RedactSensitiveText(current.Reply), AnsweredByPerson: true,
+			}
+			return nil
+		})
+		if err == nil {
+			err = s.replayPreparedResult(ctx, operation)
+		}
+		if err != nil {
+			s.logger.Error("submit person's reply failed", "request_id", requestID, "error", relayruntime.SafeSummary(err.Error()))
+		}
 		return
 	}
 	// This synced phase is the at-most-once boundary. Once it exists, a

@@ -32,6 +32,12 @@ type Adapter interface {
 	Run(context.Context, RunRequest, EventSink) (RunResult, error)
 }
 
+// SessionAttacher is implemented by runtimes that can continue a copy of a
+// session the recipient already has. The ID comes only from the recipient.
+type SessionAttacher interface {
+	AttachSession(id string) (SessionRef, error)
+}
+
 // Enforcement describes how strongly a runtime can apply a policy control.
 // Unsupported controls are never silently represented as enforced.
 type Enforcement string
@@ -103,6 +109,9 @@ type SessionRef struct {
 	OpaqueID           string `json:"opaque_id"`
 	PolicyFingerprint  string `json:"policy_fingerprint"`
 	WorkDirFingerprint string `json:"work_dir_fingerprint"`
+	// Fork marks a session the recipient attached from their own work. The run
+	// continues a copy, so the original is never written to.
+	Fork bool `json:"fork,omitempty"`
 }
 
 type Usage struct {

@@ -26,6 +26,8 @@ type ApprovalController interface {
 	InspectProposal(context.Context, string) (*protocol.ProposalPayload, error)
 	AllowOnce(context.Context, string) error
 	Approve(context.Context, string, ApprovalLevel) (ApprovalResult, error)
+	ApproveWithSession(context.Context, string, ApprovalLevel, string) (ApprovalResult, error)
+	Reply(context.Context, string, string) error
 	ApprovalGrants() ([]ApprovalGrant, error)
 	RevokeApprovalGrant(string) error
 	Deny(context.Context, string) error
@@ -59,6 +61,7 @@ func NewControlServer(address, token string, controller ApprovalController) (*Co
 	mux.HandleFunc("GET /v1/requests/{request_id}/proposal", control.authorize(control.inspectProposal))
 	mux.HandleFunc("POST /v1/requests/{request_id}/allow-once", control.authorize(control.allowOnce))
 	mux.HandleFunc("POST /v1/requests/{request_id}/approve", control.authorize(control.approve))
+	mux.HandleFunc("POST /v1/requests/{request_id}/reply", control.authorize(control.reply))
 	mux.HandleFunc("POST /v1/requests/{request_id}/deny", control.authorize(control.deny))
 	mux.HandleFunc("GET /v1/approval-grants", control.authorize(control.listApprovalGrants))
 	mux.HandleFunc("DELETE /v1/approval-grants/{grant_id}", control.authorize(control.revokeApprovalGrant))
@@ -167,7 +170,8 @@ func (s *ControlServer) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Level ApprovalLevel `json:"level"`
+		Level     ApprovalLevel `json:"level"`
+		SessionID string        `json:"session_id"`
 	}
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 	decoder.DisallowUnknownFields()
@@ -183,12 +187,40 @@ func (s *ControlServer) approve(w http.ResponseWriter, r *http.Request) {
 		writeControlError(w, http.StatusBadRequest, "level must be ask_always, conversation_30m, teammate_always, or all_always")
 		return
 	}
-	result, err := s.controller.Approve(r.Context(), requestID, input.Level)
+	var result ApprovalResult
+	var err error
+	if input.SessionID != "" {
+		result, err = s.controller.ApproveWithSession(r.Context(), requestID, input.Level, input.SessionID)
+	} else {
+		result, err = s.controller.Approve(r.Context(), requestID, input.Level)
+	}
 	if err != nil {
 		writeControlError(w, http.StatusConflict, err.Error())
 		return
 	}
 	writeControlJSON(w, http.StatusAccepted, result)
+}
+
+func (s *ControlServer) reply(w http.ResponseWriter, r *http.Request) {
+	requestID := strings.TrimSpace(r.PathValue("request_id"))
+	var input struct {
+		Answer string `json:"answer"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil {
+		writeControlError(w, http.StatusBadRequest, "request body must contain one answer")
+		return
+	}
+	if err := ensureControlJSONEnd(decoder); err != nil {
+		writeControlError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.controller.Reply(r.Context(), requestID, input.Answer); err != nil {
+		writeControlError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusAccepted, map[string]string{"request_id": requestID, "status": "replied"})
 }
 
 func (s *ControlServer) listApprovalGrants(w http.ResponseWriter, _ *http.Request) {
