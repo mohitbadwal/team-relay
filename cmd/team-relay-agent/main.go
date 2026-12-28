@@ -230,6 +230,7 @@ func runDaemon(parent context.Context, opts options, config appconfig.Config, co
 		DeviceName:                   opts.deviceName,
 		AcceptingRequests:            opts.accepting,
 		Workspaces:                   config.Workspaces,
+		WorkDir:                      config.Profiles[config.Receiver.Profile].WorkDir,
 		HeartbeatInterval:            25 * time.Second,
 		Logger:                       logger,
 	})

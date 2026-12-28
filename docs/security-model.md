@@ -74,6 +74,9 @@ teammate's computer.
   terminally cancelled instead of being released for execution.
 - Runtime executable paths, flags, models, credentials, MCPs, and permission
   profiles are recipient-owned and never accepted from a remote request.
+- The last 50 requests this device ran or answered are kept in `activity.json`
+  in the private receiver state directory: requester, title, answer and session
+  ID, never the prompt. The relay does not receive it. Deleting it is safe.
 - Approval grants are private recipient-local state. The requester cannot ask
   for, select, or inspect them. `ask_always` authorizes only the current request
   and stores no grant. `conversation_30m` is bound to the conversation and its

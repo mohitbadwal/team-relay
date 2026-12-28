@@ -61,18 +61,23 @@ you do not need another invitation. It preserves other MCPs, customized skills,
 and existing enrollment. A conflicting `team-relay` entry from a different
 installation is reported, never silently overwritten.
 
-After setup, use **TR** in the menu bar for:
+After setup, the Team Relay window shows your teammates, anything waiting for you,
+and what is being shared. **Activity** keeps what teammates asked and what your
+agent answered, on this Mac only. Closing the window leaves the app in the Dock
+and menu bar.
+
+Use the Team Relay icon in the menu bar for:
 
 - Start, stop or restart your connection.
 - Compact incoming-request approvals: allow once, allow this conversation for
   30 minutes, always allow a teammate, or always allow your team.
 - Pending requests, saved-allowance revocation and teammate discovery.
-- Activity/logs, setup checks and integration repair.
+- The connection log, setup checks and integration repair.
 
 Stopping the connection stops receiving work; it does not uninstall the outgoing
-MCP. Quitting the menu-bar app leaves the connection running. Starting the native
+MCP. Quitting the app leaves the connection running. Starting the native
 connection registers it for future user logins. The setup checkbox controls
-whether the menu-bar app also opens at login.
+whether the app also opens at login.
 
 The app is built at `bin/Team Relay.app`; reopen it from Finder. This is a
 **source-built preview**, not yet a signed/notarized download or a Windows/Linux
@@ -299,12 +304,22 @@ get the new instructions.
 
 ## Share your screen
 
-On macOS, choose **TR → Share my screen…** and pick an online teammate, then
-**Choose a window…** (macOS 14 or later) or **Entire screen**. They get a
-**Join** window, then see it live. A shared window can move, resize or sit behind
-others; only that window is shown. Your pointer is in the picture;
-theirs is drawn on your screen with their name. They can point, not click or
-type. A **Stop** window stays on your screen while the share is open.
+On macOS 14 or later, drag the Team Relay icon from the menu bar onto the window
+you want to show, and let go; drop it on the empty desktop to show your whole
+screen. You choose who sees it when more than one teammate is online. You can
+also drag one teammate's pointer from the Team Relay window. Press **Esc** to
+cancel. Or click **Share…** beside their name to choose a window or your
+**Entire screen**; use this for full-screen apps, which cannot be dropped on. They
+get a **Join** button, then see it live. A shared window can move, resize or sit
+behind others; only that window is shown. A blue outline marks what they see,
+with **Stop** beside it. Your pointer is in the picture; theirs is drawn on your
+screen with their name, and hides while another window covers that spot. They can
+point, not click or type.
+
+While watching, pinch or press **+** and **-** to zoom, scroll to move around and
+press **0** to see everything. **Follow** keeps their pointer in view. If you
+minimize the window, click **Show** in the Team Relay window, or its Dock or
+menu-bar icon, to get it back.
 
 Both people need this version of the app. On the same network, video goes
 directly between the Macs. Otherwise the app falls back to the relay after a few

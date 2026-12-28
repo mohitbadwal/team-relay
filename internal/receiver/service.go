@@ -52,8 +52,10 @@ type ServiceConfig struct {
 	AcceptingRequests            bool
 	Workspaces                   map[string]string
 	Capabilities                 []string
-	HeartbeatInterval            time.Duration
-	Logger                       *slog.Logger
+	// WorkDir is where the runtime works, shown in local activity.
+	WorkDir           string
+	HeartbeatInterval time.Duration
+	Logger            *slog.Logger
 }
 
 type Service struct {
@@ -62,6 +64,8 @@ type Service struct {
 	pending    *PendingStore
 	approvals  *ApprovalStore
 	mutations  *mutationStore
+	activity   *activityLog
+	workDir    string
 	artifacts  *artifact.Manager
 	workspaces map[string]string
 	heartbeat  protocol.AgentHeartbeat
@@ -166,6 +170,8 @@ func NewService(config ServiceConfig) (*Service, error) {
 		pending:    config.Pending,
 		approvals:  approvals,
 		mutations:  mutations,
+		activity:   &activityLog{path: activityPath(filepath.Dir(config.Pending.path))},
+		workDir:    config.WorkDir,
 		artifacts:  config.Artifacts,
 		workspaces: workspaces,
 		heartbeat: protocol.AgentHeartbeat{
@@ -206,6 +212,9 @@ func (s *Service) Run(ctx context.Context) error {
 		_ = stateLock.Close()
 		s.runMu.Unlock()
 		return fmt.Errorf("reload standing approval state: %w", err)
+	}
+	if err := s.activity.interrupt(); err != nil {
+		s.logger.Warn("close interrupted local activity failed", "error", relayruntime.SafeSummary(err.Error()))
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	var backgroundWG sync.WaitGroup
@@ -1465,6 +1474,17 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 		s.logger.Error("mark request running returned unexpected state", "request_id", requestID)
 		return
 	}
+	// A screen-share invitation carries a key and is not work to look back on.
+	if !strings.HasPrefix(payload.Prompt, protocol.ScreenInvitePrefix) {
+		s.recordActivity(requestID, true, func(entry *ActivityEntry) {
+			entry.Requester, entry.Title, entry.Status = payload.RequesterDisplayName, payload.Title, protocol.StatusRunning
+			entry.StartedAt, entry.FinishedAt, entry.Error = time.Now().UTC(), nil, "" // A retry starts afresh.
+			entry.Approval = operation.ApprovalLevel
+			if operation.Reply == "" {
+				entry.Runtime, entry.WorkDir, entry.Policy = s.controller.RuntimeID(), s.workDir, string(s.controller.ConfiguredPolicy().Mode)
+			}
+		})
+	}
 	if operation.Reply != "" {
 		// Nothing runs, so go straight to the prepared result. A crash on either
 		// side of this write is safe to retry.
@@ -1549,6 +1569,9 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 		s.submitFailure(ctx, requestID, executionClaimID, err)
 		return
 	}
+	if result.Session != nil {
+		s.recordActivity(requestID, true, func(entry *ActivityEntry) { entry.SessionID = result.Session.OpaqueID })
+	}
 	var resultFiles []protocol.AttachmentInput
 	if sandbox != nil && request.ReturnDirectory != "" {
 		resultFiles, err = s.artifacts.CollectResults(sandbox)
@@ -1613,6 +1636,11 @@ func (s *Service) replayPreparedResult(ctx context.Context, operation mutationRe
 	if operation.Phase != mutationResultPrepared || operation.Result == nil || operation.Result.ExecutionClaimID != operation.ExecutionClaimID {
 		return fmt.Errorf("request %q has no valid prepared result", operation.RequestID)
 	}
+	s.recordActivity(operation.RequestID, false, func(entry *ActivityEntry) {
+		entry.finish(operation.Result.State)
+		entry.Answer, entry.Error = operation.Result.Answer, operation.Result.Error
+		entry.AnsweredByPerson = operation.Result.AnsweredByPerson
+	})
 	mutation, err := s.client.SubmitResult(ctx, operation.RequestID, *operation.Result)
 	if err != nil {
 		return err
@@ -1625,6 +1653,13 @@ func (s *Service) replayPreparedResult(ctx context.Context, operation mutationRe
 		return err
 	}
 	return s.mutations.Remove(operation.RequestID)
+}
+
+// recordActivity never fails the request: the record is a convenience.
+func (s *Service) recordActivity(requestID string, add bool, edit func(*ActivityEntry)) {
+	if err := s.activity.update(requestID, add, edit); err != nil {
+		s.logger.Warn("record local activity failed", "request_id", requestID, "error", relayruntime.SafeSummary(err.Error()))
+	}
 }
 
 func mutationStatus(response *protocol.MutationResponse, requestID string) (protocol.RequestStatus, error) {
@@ -1679,6 +1714,11 @@ func (s *Service) heartbeatLoop(ctx context.Context) {
 }
 
 func (s *Service) cancelExecution(requestID string) {
+	s.recordActivity(requestID, false, func(entry *ActivityEntry) {
+		if entry.FinishedAt == nil {
+			entry.finish(protocol.StatusCancelled)
+		}
+	})
 	s.runMu.RLock()
 	cancel := s.active[requestID]
 	s.runMu.RUnlock()
