@@ -5,6 +5,8 @@ package desktop
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -16,6 +18,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -23,6 +26,7 @@ import (
 	"github.com/mohitbadwal/team-relay/internal/config"
 	"github.com/mohitbadwal/team-relay/internal/lifecycle"
 	"github.com/mohitbadwal/team-relay/internal/privatefs"
+	"github.com/mohitbadwal/team-relay/internal/protocol"
 )
 
 type app struct {
@@ -114,22 +118,65 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		}
 		return map[string]string{"text": string(payload)}, nil
 	case "teammates":
-		cfg, err := config.Load(a.settings.ConfigPath)
-		if err != nil {
-			return nil, err
-		}
-		token, err := cfg.DeviceToken()
-		if err != nil {
-			return nil, err
-		}
-		relay, err := client.New(cfg.Relay.URL, token, nil)
+		relay, err := a.relay()
 		if err != nil {
 			return nil, err
 		}
 		return relay.ListAgents(ctx, client.AgentQuery{Limit: 50})
+	case "share-screen":
+		request, err := screenInvite(in)
+		if err != nil {
+			return nil, err
+		}
+		relay, err := a.relay()
+		if err != nil {
+			return nil, err
+		}
+		return relay.CreateRequest(ctx, request)
+	case "cancel-screen-invite":
+		if len(args) != 2 {
+			return nil, errors.New("cancel-screen-invite requires a request ID")
+		}
+		relay, err := a.relay()
+		if err != nil {
+			return nil, err
+		}
+		return relay.CancelRequest(ctx, args[1])
 	default:
 		return nil, errors.New("unknown desktop action")
 	}
+}
+
+func (a app) relay() (*client.Client, error) {
+	cfg, err := config.Load(a.settings.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	token, err := cfg.DeviceToken()
+	if err != nil {
+		return nil, err
+	}
+	return client.New(cfg.Relay.URL, token, nil)
+}
+
+var screenInvitePattern = regexp.MustCompile("^" + regexp.QuoteMeta(protocol.ScreenInvitePrefix) + "[0-9a-f]{16}:[0-9a-f]{64}$")
+
+// screenInvite makes a message only a person can accept. Its key works for one
+// viewer while the sender's app is waiting, so it does not outlive ten minutes.
+func screenInvite(in io.Reader) (protocol.CreateRequest, error) {
+	var input struct {
+		TargetAgentID string `json:"target_agent_id"`
+		Invite        string `json:"invite"`
+	}
+	if err := json.NewDecoder(io.LimitReader(in, 4096)).Decode(&input); err != nil || input.TargetAgentID == "" || !screenInvitePattern.MatchString(input.Invite) {
+		return protocol.CreateRequest{}, errors.New("invalid screen-share invitation")
+	}
+	digest := sha256.Sum256([]byte(input.Invite))
+	return protocol.CreateRequest{
+		TargetAgentID: input.TargetAgentID, Title: "Screen share", RequiresPerson: true, ExpiresInSeconds: 600,
+		Prompt:         input.Invite + "\nOpen the Team Relay menu-bar app on macOS to join. If you see this text there, update Team Relay.",
+		IdempotencyKey: "screen_" + hex.EncodeToString(digest[:]),
+	}, nil
 }
 
 func errorText(err error) string {

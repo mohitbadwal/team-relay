@@ -37,7 +37,10 @@ jobs:
       - run: go build ./cmd/...
       - name: Compile native menu-bar app
         if: runner.os == 'macOS'
-        run: swiftc -typecheck -target "$(uname -m)-apple-macos13.0" -framework AppKit -framework ServiceManagement desktop/macos/TeamRelay.swift
+        run: swiftc -typecheck -target "$(uname -m)-apple-macos13.0" desktop/macos/*.swift
+      - name: Compile screen-share self-check
+        if: runner.os == 'macOS'
+        run: swiftc -typecheck desktop/macos/ScreenShare.swift desktop/macos/selfcheck/main.swift
 
   formatting-and-race:
     runs-on: ubuntu-latest

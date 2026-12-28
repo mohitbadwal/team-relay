@@ -256,6 +256,9 @@ func (s *Service) readMessages(ctx context.Context, _ mcp.CallToolRequest, input
 	requestID := strings.TrimSpace(input.RequestID)
 	output := MessagesOutput{Messages: []protocol.RequestNotice{}}
 	for _, notice := range inbox.Requests {
+		if strings.HasPrefix(notice.PromptPreview, protocol.ScreenInvitePrefix) {
+			continue // Holds a live key. Only the app can use it.
+		}
 		if notice.RequiresPerson && notice.Status == protocol.StatusAwaitingApproval && (requestID == "" || notice.RequestID == requestID) {
 			output.Messages = append(output.Messages, notice)
 		}
