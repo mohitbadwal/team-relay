@@ -10,13 +10,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/mohitbadwal/team-relay/internal/protocol"
 	"github.com/mohitbadwal/team-relay/internal/transportpolicy"
 )
@@ -341,6 +344,32 @@ func (c *Client) StreamEvents(ctx context.Context, onEvent func(Event) error) er
 		return fmt.Errorf("read relay event stream: %w", err)
 	}
 	return flush()
+}
+
+// ScreenTunnel opens this device's side of a waiting screen-share invitation.
+// Unlike other calls it never uses plain HTTP on a network: the invitation key
+// and this stream would then be readable together.
+func (c *Client) ScreenTunnel(ctx context.Context, requestID string) (net.Conn, error) {
+	if c.baseURL.Scheme != "https" {
+		ip, err := netip.ParseAddr(c.baseURL.Hostname())
+		if (err != nil || !ip.IsLoopback()) && c.baseURL.Hostname() != "localhost" {
+			return nil, errors.New("sharing a screen through the relay requires an HTTPS relay address")
+		}
+	}
+	req, err := c.request(ctx, http.MethodGet, requestPath(requestID)+"/screen", nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, c.streamConnectTTL)
+	defer cancel()
+	socket, resp, err := websocket.Dial(dialCtx, req.URL.String(), &websocket.DialOptions{HTTPClient: c.streamHTTP, HTTPHeader: req.Header})
+	if err != nil {
+		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols && resp.Body != nil {
+			return nil, decodeError(resp)
+		}
+		return nil, fmt.Errorf("connect to relay screen share: %w", err)
+	}
+	return websocket.NetConn(ctx, socket, websocket.MessageBinary), nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, endpoint string, query url.Values, body, out any) error {

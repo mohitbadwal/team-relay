@@ -4,13 +4,14 @@ import Network
 import ScreenCaptureKit
 import VideoToolbox
 
-// Live view of one display or window between two Macs on the same network. The relay only
-// delivers the invitation; video and pointer positions go directly between the
-// Macs over TLS, authenticated by the one-use key in that invitation. The
+// Live view of one display or window between two Macs. The relay delivers the
+// invitation. Video and pointer positions go directly between Macs on the same
+// network, or else through the relay, inside the same TLS connection between
+// the Macs, authenticated by the one-use key in that invitation. The
 // viewer can point but has no message that could click, type or read files.
 
 struct ScreenInvite: Equatable {
-    static let prefix = "team-relay-screen:v1:" // Same as protocol.ScreenInvitePrefix.
+    static let prefix = "team-relay-screen:v2:" // Same as protocol.ScreenInvitePrefix.
     let service: String
     let key: Data
 
@@ -40,7 +41,8 @@ struct ScreenInvite: Equatable {
         let secret = key.withUnsafeBytes { DispatchData(bytes: $0) }
         let identity = Data(service.utf8).withUnsafeBytes { DispatchData(bytes: $0) }
         sec_protocol_options_add_pre_shared_key(options, secret as __DispatchData, identity as __DispatchData)
-        sec_protocol_options_append_tls_ciphersuite(options, tls_ciphersuite_t(rawValue: UInt16(TLS_PSK_WITH_AES_128_GCM_SHA256))!)
+        // ECDHE: a recorded stream stays unreadable even to someone who has the key.
+        sec_protocol_options_append_tls_ciphersuite(options, tls_ciphersuite_t(rawValue: UInt16(TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256))!)
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
         sec_protocol_options_set_max_tls_protocol_version(options, .TLSv12)
         let tcp = NWProtocolTCP.Options()
@@ -76,7 +78,7 @@ struct PointerUpdate: Equatable {
 
 // One type byte, a four-byte length, then the body.
 final class ScreenLink {
-    enum Kind: UInt8 { case format = 1, frame, pointer, needKeyframe }
+    enum Kind: UInt8 { case format = 1, frame, pointer, needKeyframe, received }
     let connection: NWConnection
     let limit: Int
     init(_ connection: NWConnection, limit: Int) { self.connection = connection; self.limit = limit }
@@ -106,6 +108,27 @@ final class ScreenLink {
 }
 
 private func bigEndian(_ value: Int) -> Data { withUnsafeBytes(of: UInt32(value).bigEndian) { Data($0) } }
+
+// Sends as much detail as the connection carries without building up delay:
+// back off quickly when pictures arrive late, then climb again slowly.
+struct BitratePace {
+    private(set) var bitrate: Int
+    let picturesInTransit: Int // More over the relay, where each takes longer to arrive.
+    private let highest: Int
+    private var quickest = Double.infinity, slowest = 0.0, checkedAt = 0.0
+
+    init(throughRelay: Bool) { highest = throughRelay ? 8_000_000 : 30_000_000; bitrate = throughRelay ? 3_000_000 : highest; picturesInTransit = throughRelay ? 8 : 4 }
+
+    // Returns true when the bitrate changed.
+    mutating func delivered(after delay: Double, at now: Double) -> Bool {
+        quickest = min(quickest, delay); slowest = max(slowest, delay)
+        guard now - checkedAt >= 1 else { return false }
+        let next = slowest > quickest + 0.2 ? max(400_000, bitrate * 6 / 10) : min(highest, bitrate * 12 / 10)
+        checkedAt = now; slowest = 0
+        defer { bitrate = next }
+        return next != bitrate
+    }
+}
 
 // Where a shared window is now. It can move, and after a resize the picture may
 // briefly have an empty margin, so a pointer is placed through both rectangles.
@@ -137,8 +160,8 @@ struct WindowPlacement: Equatable {
 // Sharing side. All mutable state belongs to `queue`; callbacks arrive on main.
 final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     let invite: ScreenInvite
-    var onReady: () -> Void = {}
-    var onJoined: () -> Void = {}
+    var onReady: (UInt16) -> Void = { _ in } // Local port, for the relay helper.
+    var onJoined: (_ throughRelay: Bool) -> Void = { _ in }
     // The placement is nil for a display, and for a window that is not on screen.
     var onPointer: (PointerUpdate, WindowPlacement?) -> Void = { _, _ in }
     var onEnd: (String?) -> Void = { _ in }
@@ -155,6 +178,11 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     private var resize: DispatchWorkItem?
     private var encoder: VTCompressionSession?
     private var encoderSize = CGSize.zero
+    private var pace = BitratePace(throughRelay: false)
+    private var sentAt: [Double] = [] // Pictures the viewer has not confirmed yet.
+    private var latest: CVPixelBuffer?
+    private var refine: DispatchWorkItem?
+    private var refinements = 0
     private var inFlight = 0
     private var waiting: CVPixelBuffer?
     private var forceKeyframe = true
@@ -174,8 +202,8 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
                 }
                 listener.serviceRegistrationUpdateHandler = { [weak self] change in
                     guard let self = self, case .add = change else { return }
-                    let ready = self.onReady; self.onReady = {}
-                    DispatchQueue.main.async(execute: ready)
+                    let ready = self.onReady, port = self.listener?.port?.rawValue ?? 0; self.onReady = { _ in }
+                    DispatchQueue.main.async { ready(port) }
                 }
                 listener.newConnectionHandler = { [weak self] in self?.accept($0) }
                 listener.start(queue: self.queue)
@@ -199,7 +227,9 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.handshakes.filter { $0 !== connection }.forEach { $0.cancel() }
                 self.handshakes = []
                 self.link?.receive { [weak self] kind, body in self?.received(kind, body) ?? false }
-                DispatchQueue.main.async { self.onJoined() }
+                let throughRelay = Self.isLoopback(connection.endpoint)
+                self.pace = BitratePace(throughRelay: throughRelay)
+                DispatchQueue.main.async { self.onJoined(throughRelay) }
             case .ready: if self.link?.connection !== connection { connection.cancel() }
             case .failed, .cancelled, .waiting:
                 self.handshakes.removeAll { $0 === connection }
@@ -220,6 +250,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
             guard let update = PointerUpdate(body) else { return false }
             pointer = update; reportPointer()
         case .needKeyframe: forceKeyframe = true
+        case .received: delivered()
         default: return false
         }
         return true
@@ -303,23 +334,24 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
         let image = CMSampleBufferGetImageBuffer(sample)
         if sharesWindow { track(sample, image) }
         guard let image = image else { return }
-        submit(image)
+        refinements = 0; submit(image)
     }
     func stream(_ stream: SCStream, didStopWithError error: Error) { queue.async { self.finish("Screen sharing stopped. \(error.localizedDescription)") } }
 
-    func submitForTest(_ image: CVPixelBuffer) { queue.async { self.submit(image) } }
+    func submitForTest(_ image: CVPixelBuffer) { queue.async { self.refinements = 0; self.submit(image) } }
 
     // Drop raw pictures, never encoded ones, when the network falls behind. The
     // newest is kept so a screen that stops changing still ends up current.
     private func submit(_ image: CVPixelBuffer) {
         guard !ended, link != nil else { return }
-        if inFlight >= 3 { waiting = image; return }
+        latest = image
+        if inFlight >= pace.picturesInTransit { waiting = image; return }
         let size = CGSize(width: CVPixelBufferGetWidth(image), height: CVPixelBufferGetHeight(image))
         if encoder == nil || size != encoderSize {
             // Pictures already in the old encoder go out first, in order.
             if let old = encoder { VTCompressionSessionCompleteFrames(old, untilPresentationTimeStamp: .invalid); VTCompressionSessionInvalidate(old) }
             encoder = Self.makeEncoder(width: Int(size.width), height: Int(size.height))
-            encoderSize = size; forceKeyframe = true
+            encoderSize = size; forceKeyframe = true; applyBitrate()
             guard encoder != nil else { finish("This Mac could not start its video encoder."); return }
         }
         inFlight += 1
@@ -333,19 +365,53 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
 
     private func encoded(_ sample: CMSampleBuffer?) {
         guard !ended, let link = link else { return }
-        let sent = { [weak self] in
-            guard let self = self else { return }
-            self.inFlight -= 1
-            if let next = self.waiting { self.waiting = nil; self.submit(next) }
-        }
-        guard let sample = sample, let block = CMSampleBufferGetDataBuffer(sample) else { sent(); return }
+        guard let sample = sample, let block = CMSampleBufferGetDataBuffer(sample) else { settle(); return }
         let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[CFString: Any]]
         let isKeyframe = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
         if isKeyframe, let format = CMSampleBufferGetFormatDescription(sample), let body = Self.parameterSets(format) { link.send(.format, body) }
         var body = Data(count: CMBlockBufferGetDataLength(block))
         let status = body.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
         guard status == noErr else { finish("This Mac's video encoder stopped."); return }
-        link.send(.frame, body, done: sent)
+        sentAt.append(ProcessInfo.processInfo.systemUptime)
+        link.send(.frame, body)
+    }
+
+    // Buffers along the way hide congestion from the sender, so pacing follows
+    // what the viewer has actually received.
+    private func delivered() {
+        guard !sentAt.isEmpty else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if pace.delivered(after: now - sentAt.removeFirst(), at: now) { applyBitrate() }
+        settle()
+    }
+
+    private func settle() {
+        inFlight -= 1
+        if let next = waiting { waiting = nil; submit(next); return }
+        // A screen that stops changing sends nothing more, which would leave the
+        // last picture as rough as the connection made it. Send it again, sharper.
+        guard inFlight == 0, refinements < 4, let image = latest else { return }
+        refine?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.inFlight == 0 else { return }
+            self.refinements += 1; self.submit(image)
+        }
+        refine = work; queue.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    private func applyBitrate() {
+        guard let encoder = encoder else { return }
+        let ceiling = max(4_000_000, Int(encoderSize.width * encoderSize.height) * 4)
+        VTSessionSetProperty(encoder, key: kVTCompressionPropertyKey_AverageBitRate, value: min(pace.bitrate, ceiling) as CFNumber)
+    }
+
+    private static func isLoopback(_ endpoint: NWEndpoint) -> Bool {
+        guard case .hostPort(let host, _) = endpoint else { return false }
+        switch host {
+        case .ipv4(let address): return address.isLoopback
+        case .ipv6(let address): return address.isLoopback || (address.asIPv4?.isLoopback ?? false)
+        default: return false
+        }
     }
 
     private static func makeEncoder(width: Int, height: Int) -> VTCompressionSession? {
@@ -354,12 +420,10 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
             VTCompressionSessionCreate(allocator: nil, width: Int32(width), height: Int32(height), codecType: kCMVideoCodecType_H264, encoderSpecification: spec, imageBufferAttributes: nil, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session)
         }
         guard let session = session else { return nil }
-        // ponytail: fixed local-network bitrate, adapt to throughput if used over slow links.
         let settings: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true, kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_H264_High_AutoLevel,
-            kVTCompressionPropertyKey_ExpectedFrameRate: 60, kVTCompressionPropertyKey_MaxKeyFrameInterval: 1200,
-            kVTCompressionPropertyKey_AverageBitRate: min(30_000_000, max(4_000_000, width * height * 4))
+            kVTCompressionPropertyKey_ExpectedFrameRate: 60, kVTCompressionPropertyKey_MaxKeyFrameInterval: 1200
         ]
         for (key, value) in settings { VTSessionSetProperty(session, key: key, value: value as CFTypeRef) }
         return session
@@ -383,8 +447,8 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
         link?.connection.cancel(); link = nil
         stream?.stopCapture { _ in }; stream = nil
         if let encoder = encoder { VTCompressionSessionInvalidate(encoder) }
-        encoder = nil; waiting = nil
-        DispatchQueue.main.async { self.onEnd(reason); self.onReady = {}; self.onJoined = {}; self.onEnd = { _ in } }
+        encoder = nil; waiting = nil; latest = nil; refine?.cancel()
+        DispatchQueue.main.async { self.onEnd(reason); self.onReady = { _ in }; self.onJoined = { _ in }; self.onEnd = { _ in } }
     }
 }
 
@@ -392,15 +456,21 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
 final class ScreenViewer {
     var onJoined: () -> Void = {}
     var onSample: (CMSampleBuffer) -> Void = { _ in }
-    var onEnd: (String) -> Void = { _ in }
+    var onEnd: (_ joined: Bool) -> Void = { _ in }
 
     private let queue = DispatchQueue(label: "io.teamrelay.screen.viewer", qos: .userInteractive)
     private let link: ScreenLink
     private var format: CMVideoFormatDescription?
     private var joined = false, ended = false
 
-    init(invite: ScreenInvite) {
-        link = ScreenLink(NWConnection(to: .service(name: invite.service, type: screenServiceType, domain: "local.", interface: nil), using: invite.parameters), limit: 32 << 20)
+    private let patience: Double
+
+    // Directly on this network, or through the relay helper's local port.
+    init(invite: ScreenInvite, relayPort: UInt16? = nil) {
+        let direct = NWEndpoint.service(name: invite.service, type: screenServiceType, domain: "local.", interface: nil)
+        let endpoint = relayPort.flatMap { NWEndpoint.Port(rawValue: $0) }.map { NWEndpoint.hostPort(host: "127.0.0.1", port: $0) } ?? direct
+        patience = relayPort == nil ? 4 : 15
+        link = ScreenLink(NWConnection(to: endpoint, using: invite.parameters), limit: 32 << 20)
     }
 
     func start() {
@@ -417,7 +487,7 @@ final class ScreenViewer {
         }
         link.connection.start(queue: queue)
         // Covers a service that is never found, which otherwise waits forever.
-        queue.asyncAfter(deadline: .now() + 15) { [weak self] in if let self = self, !self.joined { self.finish() } }
+        queue.asyncAfter(deadline: .now() + patience) { [weak self] in if let self = self, !self.joined { self.finish() } }
     }
 
     func stop() { queue.async { self.finish() } }
@@ -432,6 +502,7 @@ final class ScreenViewer {
         case .frame:
             guard let format = format, let sample = Self.sample(body, format) else { return false }
             DispatchQueue.main.async { self.onSample(sample) }
+            link.send(.received)
             return true
         default: return false
         }
@@ -474,8 +545,42 @@ final class ScreenViewer {
     private func finish() {
         guard !ended else { return }
         ended = true; link.connection.cancel()
-        let reason = joined ? "The screen share has ended." : "Could not reach their Mac. Check that both Macs are on the same network, that Team Relay is allowed under System Settings → Privacy & Security → Local Network, and that they are still sharing."
-        DispatchQueue.main.async { self.onEnd(reason) }
+        let joined = self.joined
+        DispatchQueue.main.async { self.onEnd(joined) }
+    }
+}
+
+// The bundled helper's connection through the relay. It holds the credential and
+// sees only this app's encrypted stream. Closing its stdin ends it.
+final class ScreenTunnel {
+    private let process = Process(), input = Pipe()
+    private(set) var stopped = false
+
+    // `ready` gets the viewer's local port (0 when sharing) or the reason it failed.
+    init(helper: String, serviceConfig: String, arguments: [String], ready: @escaping (Result<UInt16, Error>) -> Void, ended: @escaping () -> Void = {}) {
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: helper)
+        process.arguments = ["app", "--service-config", serviceConfig, "screen-tunnel"] + arguments
+        process.environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("TEAM_RELAY_") }
+        process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
+        let process = self.process
+        DispatchQueue.global(qos: .userInitiated).async {
+            do { try process.run() } catch { DispatchQueue.main.async { ready(.failure(error)) }; return }
+            var line = Data()
+            while !line.contains(10) { let more = output.fileHandleForReading.availableData; if more.isEmpty { break }; line.append(more) }
+            let reply = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]
+            let accepted = reply?["ok"] as? Bool == true
+            DispatchQueue.main.async {
+                if accepted { ready(.success(((reply?["data"] as? [String: Any])?["port"] as? Int).flatMap(UInt16.init(exactly:)) ?? 0)) }
+                else { ready(.failure(screenError(reply?["error"] as? String ?? "The relay connection could not start."))) }
+            }
+            process.waitUntilExit()
+            if accepted { DispatchQueue.main.async(execute: ended) }
+        }
+    }
+    func stop() {
+        guard !stopped else { return }
+        stopped = true; try? input.fileHandleForWriting.close()
     }
 }
 

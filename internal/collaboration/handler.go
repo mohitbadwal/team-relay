@@ -24,6 +24,7 @@ type Handler struct {
 	authenticate Authenticator
 	hub          *Hub
 	logger       *slog.Logger
+	screens      screenShares
 }
 
 func NewHandler(store *RedisStore, authenticate Authenticator, hub *Hub, logger *slog.Logger) *Handler {
@@ -33,7 +34,7 @@ func NewHandler(store *RedisStore, authenticate Authenticator, hub *Hub, logger 
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Handler{store: store, authenticate: authenticate, hub: hub, logger: logger}
+	return &Handler{store: store, authenticate: authenticate, hub: hub, logger: logger, screens: newScreenShares()}
 }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
@@ -49,6 +50,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/peer-requests/{request_id}/running", h.markRunning)
 	mux.HandleFunc("POST /v1/peer-requests/{request_id}/result", h.submitResult)
 	mux.HandleFunc("POST /v1/peer-requests/{request_id}/cancel", h.cancel)
+	mux.HandleFunc("GET /v1/peer-requests/{request_id}/screen", h.screen)
 	mux.HandleFunc("GET /v1/artifacts/{artifact_id}", h.fetchArtifact)
 }
 

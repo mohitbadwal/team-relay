@@ -306,11 +306,18 @@ others; only that window is shown. Your pointer is in the picture;
 theirs is drawn on your screen with their name. They can point, not click or
 type. A **Stop** window stays on your screen while the share is open.
 
-Both people need this version of the app and the same local network. The relay
-delivers only the invitation; video goes directly between the Macs. There is one
-viewer per share and no audio. macOS asks once for Screen Recording on the
-sharing Mac and Local Network on both. The app is ad-hoc signed, so macOS may
-ask again after you rebuild it.
+Both people need this version of the app. On the same network, video goes
+directly between the Macs. Otherwise the app falls back to the relay after a few
+seconds, and the window says **via relay**. That needs an updated relay with an
+HTTPS address both Macs can reach; the app refuses this route over plain HTTP. A
+reverse proxy must allow WebSocket upgrades (Caddy does by default; nginx needs
+the `Upgrade` and `Connection` headers forwarded). A share through the relay uses
+up to 8 Mbit/s in and out of the server, usually much less, and ends after two
+hours or 8 GiB.
+
+There is one viewer per share and no audio. macOS asks once for Screen Recording
+on the sharing Mac and Local Network on both. The app is ad-hoc signed, so macOS
+may ask again after you rebuild it.
 
 ## Receiver permission profiles
 

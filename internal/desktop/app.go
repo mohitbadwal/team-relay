@@ -59,6 +59,9 @@ func Run(args []string, in io.Reader, out io.Writer) error {
 		return err
 	}
 	a := app{*serviceConfig, self, settings}
+	if flags.Arg(0) == "screen-tunnel" {
+		return a.screenTunnel(flags.Args()[1:], in, out)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	result, err := a.action(ctx, flags.Args(), in)

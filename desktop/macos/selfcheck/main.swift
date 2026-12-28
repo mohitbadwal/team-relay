@@ -58,24 +58,33 @@ let spot = resized.location(PointerUpdate(x: 32768, y: UInt16(111.0 / 332 * 6553
 check(spot != nil && abs(spot!.x - 1050) < 1 && abs(spot!.y - 500) < 1, "pointer follows a moved and resized window")
 check(resized.location(PointerUpdate(x: 0, y: 65535, visible: true, pressed: false), primaryHeight: 1117) == nil, "empty margin is not the window")
 
+var pace = BitratePace(throughRelay: true)
+let begin = pace.bitrate
+for second in 1...5 { _ = pace.delivered(after: 0.05, at: Double(second)) }
+let climbed = pace.bitrate
+for second in 6...12 { _ = pace.delivered(after: 0.9, at: Double(second)) }
+check(climbed > begin && pace.bitrate < begin / 3 && pace.bitrate >= 400_000, "detail climbs on a good connection and drops on a slow one")
+
 let host = ScreenHost(invite: invite)
 var ready = false, joins = 0, pointer: PointerUpdate?, hostEnd: String?
-host.onReady = { ready = true }; host.onJoined = { joins += 1 }; host.onPointer = { update, _ in pointer = update }; host.onEnd = { hostEnd = $0 ?? "stopped" }
+var relayed: Bool?
+host.onReady = { ready = $0 > 0 }; host.onJoined = { joins += 1; relayed = $0 }; host.onPointer = { update, _ in pointer = update }; host.onEnd = { hostEnd = $0 ?? "stopped" }
 host.start()
 check(wait(10) { ready }, "sharing Mac is discoverable")
 
 let wrong = ScreenInvite(ScreenInvite.prefix + invite.service + ":" + String(repeating: "0", count: 64))!
 let intruder = ScreenViewer(invite: wrong)
-var intruderEnd: String?, intruderJoined = false
+var intruderEnd: Bool?, intruderJoined = false
 intruder.onJoined = { intruderJoined = true }; intruder.onEnd = { intruderEnd = $0 }
 intruder.start()
 check(wait(20) { intruderEnd != nil } && !intruderJoined && joins == 0 && hostEnd == nil, "wrong key is refused and sharing keeps waiting")
 
 let viewer = ScreenViewer(invite: invite)
-var joined = false, last = -1, frames = 0, viewerEnd: String?
+var joined = false, last = -1, frames = 0, viewerEnd: Bool?
 viewer.onJoined = { joined = true }; viewer.onEnd = { viewerEnd = $0 }; viewer.onSample = { last = luma($0); frames += 1 }
 viewer.start()
 check(wait(10) { joined && joins == 1 }, "right key joins")
+check(relayed == false, "a viewer on this network is not counted as relayed")
 
 let second = ScreenViewer(invite: invite)
 var secondJoined = false
