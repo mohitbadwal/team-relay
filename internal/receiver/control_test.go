@@ -27,6 +27,9 @@ type fakeApprovalController struct {
 	denied    string
 	session   string
 	reply     string
+	stopped   string
+	read      []string
+	removed   []string
 }
 
 func (f *fakeApprovalController) ControlBusy() bool        { return f.busy }
@@ -48,6 +51,18 @@ func (f *fakeApprovalController) Approve(_ context.Context, requestID string, le
 func (f *fakeApprovalController) ApproveWithSession(ctx context.Context, requestID string, level ApprovalLevel, sessionID string) (ApprovalResult, error) {
 	f.session = sessionID
 	return f.Approve(ctx, requestID, level)
+}
+func (f *fakeApprovalController) Stop(requestID string) error {
+	f.stopped = requestID
+	return nil
+}
+func (f *fakeApprovalController) ReadActivityEntries(ids []string) error {
+	f.read = ids
+	return nil
+}
+func (f *fakeApprovalController) RemoveActivityEntries(ids []string) error {
+	f.removed = ids
+	return nil
 }
 func (f *fakeApprovalController) Reply(_ context.Context, _ string, answer string) error {
 	f.reply = answer
@@ -188,6 +203,8 @@ func TestControlServerLocksSensitiveEndpointsWhileRuntimeIsActive(t *testing.T) 
 		{http.MethodPost, "/v1/requests/req_1/deny"},
 		{http.MethodGet, "/v1/approval-grants"},
 		{http.MethodDelete, "/v1/approval-grants/grant_1"},
+		{http.MethodPost, "/v1/activity/read"},
+		{http.MethodPost, "/v1/activity/remove"},
 	} {
 		request := httptest.NewRequest(target.method, target.path, nil)
 		request.Header.Set("Authorization", "Bearer local-secret")
@@ -263,5 +280,36 @@ func TestControlTokenConcurrentCreationReturnsOneStableSecret(t *testing.T) {
 	}
 	if want == "" {
 		t.Fatal("concurrent token creation returned no token")
+	}
+}
+
+func TestControlServerStopsARunAndChangesActivity(t *testing.T) {
+	controller := &fakeApprovalController{busy: true}
+	control, err := NewControlServer("127.0.0.1:8787", "local-secret", controller)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := func(path, token, body string) int {
+		request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		control.server.Handler.ServeHTTP(response, request)
+		return response.Code
+	}
+	if code := call("/v1/requests/req_1/stop", "wrong", ""); code != http.StatusUnauthorized || controller.stopped != "" {
+		t.Fatalf("unauthenticated stop = %d", code)
+	}
+	if code := call("/v1/requests/req_1/stop", "local-secret", ""); code != http.StatusAccepted || controller.stopped != "req_1" {
+		t.Fatalf("stop while running = %d, stopped %q", code, controller.stopped)
+	}
+	controller.busy = false
+	if code := call("/v1/activity/remove", "local-secret", `{"request_ids":["a","b"]}`); code != http.StatusOK || len(controller.removed) != 2 {
+		t.Fatalf("remove = %d, %v", code, controller.removed)
+	}
+	if code := call("/v1/activity/read", "local-secret", `{"request_ids":["a"]}`); code != http.StatusOK || len(controller.read) != 1 {
+		t.Fatalf("read = %d, %v", code, controller.read)
+	}
+	if code := call("/v1/activity/remove", "local-secret", `{"request_ids":[]}`); code != http.StatusBadRequest {
+		t.Fatalf("empty remove = %d", code)
 	}
 }

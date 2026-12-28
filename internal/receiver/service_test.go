@@ -28,6 +28,7 @@ import (
 type fakeRelayClient struct {
 	mu            sync.Mutex
 	inbox         protocol.InboxResponse
+	outbox        []protocol.Request
 	payload       protocol.ExecutionPayload
 	proposal      protocol.ProposalPayload
 	order         []string
@@ -64,6 +65,12 @@ func (f *fakeRelayClient) Heartbeat(_ context.Context, _ protocol.AgentHeartbeat
 		card.AgentID = "agent_recipient"
 	}
 	return &card, nil
+}
+
+func (f *fakeRelayClient) Outbox(context.Context) (*protocol.OutboxResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &protocol.OutboxResponse{Requests: append([]protocol.Request(nil), f.outbox...)}, nil
 }
 
 func (f *fakeRelayClient) Inbox(context.Context) (*protocol.InboxResponse, error) {

@@ -12,6 +12,7 @@ const (
 	MaxRequestPayloadBytes = int64(2 * 1024 * 1024)
 	MaxPromptBytes         = 32 * 1024
 	MaxTitleBytes          = 200
+	MaxContextBytes        = 300
 
 	// CapabilityPersonReply is advertised by receivers that keep a
 	// RequiresPerson request away from standing grants. The relay refuses such a
@@ -107,6 +108,23 @@ type InboxResponse struct {
 	ObservedAt time.Time       `json:"observed_at"`
 }
 
+// OutboxResponse lists what the calling device asked, newest first, without
+// prompts or answers.
+type OutboxResponse struct {
+	Requests   []Request `json:"requests"`
+	ObservedAt time.Time `json:"observed_at"`
+}
+
+// RequestContext says what a request is about, for the recipient to read. The
+// requester's client writes it, so it is a claim: it never selects a folder,
+// session or policy. It holds no local paths or session IDs.
+type RequestContext struct {
+	Project string `json:"project,omitempty"` // Such as github.com/owner/name.
+	Branch  string `json:"branch,omitempty"`
+	About   string `json:"about,omitempty"` // Such as a pull request link.
+	App     string `json:"app,omitempty"`   // Where it was sent from.
+}
+
 type RequestedAccess struct {
 	WorkspaceAlias string         `json:"workspace_alias"`
 	Mode           PermissionMode `json:"mode"`
@@ -171,7 +189,8 @@ type CreateRequest struct {
 	IdempotencyKey   string            `json:"idempotency_key"`
 	// RequiresPerson can only narrow approval: no standing grant matches, so
 	// the recipient personally replies, approves an agent run, or denies.
-	RequiresPerson bool `json:"requires_person,omitempty"`
+	RequiresPerson bool            `json:"requires_person,omitempty"`
+	Context        *RequestContext `json:"context,omitempty"`
 }
 
 type Request struct {
@@ -182,6 +201,7 @@ type Request struct {
 	RequesterMemberID    string               `json:"requester_member_id,omitempty"`
 	RequesterDisplayName string               `json:"requester_display_name"`
 	TargetAgentID        string               `json:"target_agent_id"`
+	TargetDisplayName    string               `json:"target_display_name,omitempty"`
 	Title                string               `json:"title"`
 	Prompt               string               `json:"prompt,omitempty"`
 	PromptPreview        string               `json:"prompt_preview"`
@@ -195,6 +215,7 @@ type Request struct {
 	Error                string               `json:"error,omitempty"`
 	RequiresPerson       bool                 `json:"requires_person,omitempty"`
 	AnsweredByPerson     bool                 `json:"answered_by_person,omitempty"`
+	Context              *RequestContext      `json:"context,omitempty"`
 	CreatedAt            time.Time            `json:"created_at"`
 	UpdatedAt            time.Time            `json:"updated_at"`
 	ExpiresAt            time.Time            `json:"expires_at"`
@@ -220,6 +241,7 @@ type RequestNotice struct {
 	ExpiresAt            time.Time            `json:"expires_at"`
 	ResumesSession       bool                 `json:"resumes_session,omitempty"`
 	RequiresPerson       bool                 `json:"requires_person,omitempty"`
+	Context              *RequestContext      `json:"context,omitempty"`
 }
 
 type ExecutionPayload struct {
@@ -289,6 +311,8 @@ type MutationResponse struct {
 	RequestID      string        `json:"request_id"`
 	ConversationID string        `json:"conversation_id"`
 	Status         RequestStatus `json:"status"`
+	// Context is filled in by the sending MCP to show what was included.
+	Context *RequestContext `json:"context,omitempty"`
 }
 
 type ErrorResponse struct {
