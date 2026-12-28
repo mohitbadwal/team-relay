@@ -157,7 +157,8 @@ func TestApproveWithSessionContinuesAttachedSessionAndUndoesOnFailure(t *testing
 	payload := personPayload("req_1")
 	fake := &fakeAdapter{policy: policy, result: relayruntime.RunResult{FinalText: "From the review", Session: &relayruntime.SessionRef{RuntimeID: "fake", OpaqueID: "copy"}}}
 	relay := &fakeRelayClient{heartbeat: make(chan struct{}, 1), submitted: make(chan protocol.ResultPayload, 1)}
-	service, stop := startPersonTest(t, relay, attachingAdapter{fake}, t.TempDir()+"/state")
+	stateDir := t.TempDir() + "/state"
+	service, stop := startPersonTest(t, relay, attachingAdapter{fake}, stateDir)
 	defer stop()
 	approve := func(session string) error {
 		_, err := service.ApproveWithSession(context.Background(), "req_1", ApprovalLevelAskAlways, session)
@@ -187,6 +188,9 @@ func TestApproveWithSessionContinuesAttachedSessionAndUndoesOnFailure(t *testing
 	}
 	if result := awaitResult(t, relay); result.Answer != "From the review" || result.AnsweredByPerson {
 		t.Fatalf("unexpected result: %#v", result)
+	}
+	if entries, err := ReadActivity(stateDir); err != nil || len(entries) != 1 || entries[0].SessionID != "copy" || entries[0].Answer != "From the review" || entries[0].Runtime == "" {
+		t.Fatalf("activity = %+v, error %v", entries, err)
 	}
 	if fake.seen.Session == nil || fake.seen.Session.OpaqueID != "review" || !fake.seen.Session.Fork {
 		t.Fatalf("runtime did not continue the attached session: %#v", fake.seen.Session)

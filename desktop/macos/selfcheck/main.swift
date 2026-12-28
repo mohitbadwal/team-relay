@@ -46,8 +46,23 @@ for bad in ["", "hello", ScreenInvite.prefix, invite.text + "0", invite.text + "
 check(PointerUpdate(Data([0, 0, 0, 0, 4])) == nil && PointerUpdate(Data([1])) == nil, "rejects malformed pointers")
 for bad in [Data(), Data([0, 0, 0, 9, 1]), Data([255, 255, 255, 255, 1]), Data([0, 0, 0, 0, 1])] { check(ScreenViewer.format(bad) == nil, "rejects malformed video header") }
 let bounds = NSRect(x: 0, y: 0, width: 1000, height: 1000), video = CGSize(width: 1920, height: 1080)
-check(!ScreenView.pointer(at: NSPoint(x: 500, y: 10), in: bounds, video: video, pressed: false).visible, "black bars are not the screen")
-let middle = ScreenView.pointer(at: NSPoint(x: 500, y: 500), in: bounds, video: video, pressed: true)
+var zoom = PictureZoom()
+check(!ScreenView.pointer(at: NSPoint(x: 500, y: 10), in: zoom.frame(in: bounds, video: video), pressed: false).visible, "black bars are not the screen")
+let middle = ScreenView.pointer(at: NSPoint(x: 500, y: 500), in: zoom.frame(in: bounds, video: video), pressed: true)
+
+let corner = NSPoint(x: 800, y: 650), aimed = ScreenView.pointer(at: corner, in: zoom.frame(in: bounds, video: video), pressed: false)
+zoom.zoom(to: 3, at: corner, in: bounds, video: video)
+let still = ScreenView.pointer(at: corner, in: zoom.frame(in: bounds, video: video), pressed: false)
+check(abs(Int(aimed.x) - Int(still.x)) < 40 && abs(Int(aimed.y) - Int(still.y)) < 40, "zooming keeps what is under the pointer in place")
+zoom.pan(x: 99_999, y: -99_999, in: bounds, video: video)
+let edge = zoom.frame(in: bounds, video: video)
+check(abs(edge.minX) < 0.01 && abs(edge.maxY - bounds.maxY) < 0.01, "moving around stops at the edge of the picture")
+let far = PointerUpdate(x: 60000, y: 60000, visible: true, pressed: false)
+zoom.keepInView(far, in: bounds, video: video)
+let kept = zoom.frame(in: bounds, video: video)
+check(bounds.contains(NSPoint(x: kept.minX + 60000 / 65535 * kept.width, y: kept.maxY - 60000 / 65535 * kept.height)), "following brings their pointer into view")
+zoom.zoom(to: 0.1, at: corner, in: bounds, video: video)
+check(zoom.scale == 1 && zoom.frame(in: bounds, video: video) == PictureZoom().frame(in: bounds, video: video), "zooming out ends at the whole picture")
 let place = PointerOverlay.location(middle, in: NSRect(x: -1920, y: 100, width: 1920, height: 1080))
 check(abs(place.x + 960) < 1 && abs(place.y - 640) < 1, "pointer lands on the same spot of a second display")
 check(ScreenHost.videoSize(width: 6016, height: 3384) == (3840, 2160), "large displays fit the encoder")
@@ -56,6 +71,10 @@ check(ScreenHost.videoSize(width: 6016, height: 3384) == (3840, 2160), "large di
 let resized = WindowPlacement(picture: CGSize(width: 500, height: 332), content: CGRect(x: 0, y: 0, width: 500, height: 222), onScreen: CGRect(x: 600, y: 417, width: 900, height: 400))
 let spot = resized.location(PointerUpdate(x: 32768, y: UInt16(111.0 / 332 * 65535), visible: true, pressed: false), primaryHeight: 1117)
 check(spot != nil && abs(spot!.x - 1050) < 1 && abs(spot!.y - 500) < 1, "pointer follows a moved and resized window")
+let back = resized.spot(CGPoint(x: 1050, y: 617))
+check(back != nil && abs(Int(back!.x) - 32768) < 200 && abs(Int(back!.y) - Int(111.0 / 332 * 65535)) < 200, "their own pointer maps back into the picture")
+let noted = PointerNote.take(from: PointerNote.add(far, to: Data([0, 0, 0, 1, 9])))
+check(noted.pointer == far && noted.picture == Data([0, 0, 0, 1, 9]) && PointerNote.take(from: Data([0, 0, 0, 1, 9])).pointer == nil, "a picture can carry their pointer")
 check(resized.location(PointerUpdate(x: 0, y: 65535, visible: true, pressed: false), primaryHeight: 1117) == nil, "empty margin is not the window")
 
 var pace = BitratePace(throughRelay: true)
@@ -104,4 +123,33 @@ viewer.send(middle)
 check(wait(5) { pointer == middle }, "pointer reaches the sharing Mac")
 viewer.stop()
 check(wait(5) { hostEnd != nil && viewerEnd != nil }, "leaving ends the share on both sides")
+
+// A viewer without PointerNote hands the note straight to the decoder.
+var plain: CMSampleBuffer?, annotated: CMSampleBuffer?
+let host2 = ScreenHost(invite: try! ScreenInvite()), viewer2 = ScreenViewer(invite: host2.invite)
+var ready2 = false; host2.onReady = { _ in ready2 = true }; host2.start(); check(wait(10) { ready2 }, "second share starts")
+viewer2.onSample = { plain = plain ?? $0 }; viewer2.start()
+var joined2 = false; host2.onJoined = { _ in joined2 = true }; _ = wait(10) { joined2 }
+host2.submitForTest(picture(120))
+check(wait(5) { plain != nil }, "one picture to annotate")
+var raw = Data(count: CMBlockBufferGetDataLength(CMSampleBufferGetDataBuffer(plain!)!))
+_ = raw.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(CMSampleBufferGetDataBuffer(plain!)!, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
+annotated = ScreenViewer.sample(PointerNote.add(far, to: raw), CMSampleBufferGetFormatDescription(plain!)!)
+decoder = nil
+check(abs(luma(annotated!) - 120) <= 4, "older viewers still decode an annotated picture")
+viewer2.stop()
+
+// Their pointer shows only where the shared window is what a person sees.
+func listed(_ id: Int, _ pid: Int, _ frame: CGRect, layer: Int = 0) -> [CFString: Any] { [kCGWindowNumber: NSNumber(value: id), kCGWindowOwnerPID: NSNumber(value: pid), kCGWindowLayer: NSNumber(value: layer), kCGWindowAlpha: NSNumber(value: 1), kCGWindowBounds: frame.dictionaryRepresentation] }
+let area = CGRect(x: 100, y: 100, width: 400, height: 300), target = CGPoint(x: 200, y: 200)
+let sharedWindow = listed(7, 50, area), cover = listed(8, 60, CGRect(x: 0, y: 0, width: 300, height: 300))
+func shows(_ list: [[CFString: Any]], _ id: CGWindowID? = 7, _ point: CGPoint = target) -> Bool { PointerOverlay.showsShared(point, windowID: id, frame: area, list: list, own: 1) }
+check(shows([sharedWindow, cover]) && shows([sharedWindow, cover], nil), "pointer shows on the shared window")
+check(!shows([cover, sharedWindow]) && !shows([cover, sharedWindow], nil), "pointer hides over a window covering it")
+check(shows([cover, sharedWindow], 7, CGPoint(x: 450, y: 350)), "pointer shows beside a window covering part of it")
+check(!shows([cover]) && !shows([]), "pointer hides when the window is on another Space")
+check(shows([listed(9, 50, area.insetBy(dx: 50, dy: 50)), sharedWindow]), "pointer shows on a sheet of the shared window")
+check(!shows([listed(9, 50, area.offsetBy(dx: 20, dy: 20)), sharedWindow]), "pointer hides over another window of the same app")
+check(!shows([listed(9, 1, area.insetBy(dx: 50, dy: 50)), sharedWindow]), "pointer hides over Team Relay itself")
+check(shows([listed(9, 1, area, layer: 1000), sharedWindow]), "the pointer does not hide itself")
 print("all checks passed")

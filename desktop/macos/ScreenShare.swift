@@ -76,6 +76,22 @@ struct PointerUpdate: Equatable {
     }
 }
 
+// Where the sharing person points, carried in front of a picture as an H.264
+// note (SEI). Decoders skip notes, so a viewer that predates this still works.
+enum PointerNote {
+    private static let start = Data([6, 5, 24]) + Data("team-relay-point".utf8)
+    static func add(_ pointer: PointerUpdate, to picture: Data) -> Data {
+        let note = start + Data(hex(pointer.data.prefix(4)).utf8) + Data([0x80])
+        return bigEndian(note.count) + note + picture
+    }
+    static func take(from body: Data) -> (picture: Data, pointer: PointerUpdate?) {
+        let count = start.count + 9
+        guard body.count > count + 4, body.prefix(4) == bigEndian(count), body.dropFirst(4).starts(with: start),
+              let spot = unhex(String(decoding: body.dropFirst(4 + start.count).prefix(8), as: UTF8.self)) else { return (body, nil) }
+        return (Data(body.dropFirst(count + 4)), PointerUpdate(spot + Data([1])))
+    }
+}
+
 // One type byte, a four-byte length, then the body.
 final class ScreenLink {
     enum Kind: UInt8 { case format = 1, frame, pointer, needKeyframe, received }
@@ -149,6 +165,14 @@ struct WindowPlacement: Equatable {
         guard let value = value, CFGetTypeID(value as CFTypeRef) == CFDictionaryGetTypeID() else { return nil }
         return CGRect(dictionaryRepresentation: value as! CFDictionary)
     }
+    // The other way round: a desktop point (from the top left) as a spot in the picture.
+    func spot(_ point: CGPoint) -> PointerUpdate? {
+        guard onScreen.contains(point), picture.width > 0, picture.height > 0 else { return nil }
+        let x = (content.minX + (point.x - onScreen.minX) / onScreen.width * content.width) / picture.width
+        let y = (content.minY + (point.y - onScreen.minY) / onScreen.height * content.height) / picture.height
+        guard (0...1).contains(x), (0...1).contains(y) else { return nil }
+        return PointerUpdate(x: UInt16(x * 65535), y: UInt16(y * 65535), visible: true, pressed: false)
+    }
     func location(_ update: PointerUpdate, primaryHeight: CGFloat) -> NSPoint? {
         let x = (CGFloat(update.x) / 65535 * picture.width - content.minX) / content.width
         let y = (CGFloat(update.y) / 65535 * picture.height - content.minY) / content.height
@@ -164,6 +188,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     var onJoined: (_ throughRelay: Bool) -> Void = { _ in }
     // The placement is nil for a display, and for a window that is not on screen.
     var onPointer: (PointerUpdate, WindowPlacement?) -> Void = { _, _ in }
+    var onMoved: (WindowPlacement?) -> Void = { _ in }
     var onEnd: (String?) -> Void = { _ in }
 
     private let queue = DispatchQueue(label: "io.teamrelay.screen.host", qos: .userInteractive)
@@ -173,6 +198,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?
     private var config = SCStreamConfiguration()
     private var sharesWindow = false
+    private var display: CGDirectDisplayID?
     private var placement: WindowPlacement?
     private var pointer: PointerUpdate?
     private var resize: DispatchWorkItem?
@@ -271,6 +297,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
                 guard let content = content, let display = content.displays.first(where: { $0.displayID == displayID }) else {
                     self.finish("Could not capture the screen. \(error?.localizedDescription ?? "The display is no longer connected.")"); return
                 }
+                self.display = displayID
                 let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
                 let mode = CGDisplayCopyDisplayMode(displayID)
                 self.begin(SCContentFilter(display: display, excludingApplications: own, exceptingWindows: []), width: mode?.pixelWidth ?? display.width, height: mode?.pixelHeight ?? display.height)
@@ -310,6 +337,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
         guard now != placement else { return }
         let resized = now != nil && now?.onScreen.size != placement?.onScreen.size
         placement = now; reportPointer()
+        DispatchQueue.main.async { self.onMoved(now) }
         guard resized, let now = now, let image = image else { return }
         let scale = CGFloat(CVPixelBufferGetWidth(image)) / now.picture.width
         let size = Self.videoSize(width: Int(now.onScreen.width * scale), height: Int(now.onScreen.height * scale))
@@ -373,7 +401,15 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
         let status = body.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }
         guard status == noErr else { finish("This Mac's video encoder stopped."); return }
         sentAt.append(ProcessInfo.processInfo.systemUptime)
-        link.send(.frame, body)
+        link.send(.frame, ownPointer().map { PointerNote.add($0, to: body) } ?? body)
+    }
+
+    private func ownPointer() -> PointerUpdate? {
+        guard let point = CGEvent(source: nil)?.location else { return nil }
+        if sharesWindow { return placement?.spot(point) }
+        guard let display = display else { return nil }
+        let frame = CGDisplayBounds(display)
+        return WindowPlacement(picture: frame.size, content: CGRect(origin: .zero, size: frame.size), onScreen: frame).spot(point)
     }
 
     // Buffers along the way hide congestion from the sender, so pacing follows
@@ -456,6 +492,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
 final class ScreenViewer {
     var onJoined: () -> Void = {}
     var onSample: (CMSampleBuffer) -> Void = { _ in }
+    var onTheirPointer: (PointerUpdate) -> Void = { _ in }
     var onEnd: (_ joined: Bool) -> Void = { _ in }
 
     private let queue = DispatchQueue(label: "io.teamrelay.screen.viewer", qos: .userInteractive)
@@ -500,8 +537,9 @@ final class ScreenViewer {
             format = Self.format(body)
             return format != nil
         case .frame:
-            guard let format = format, let sample = Self.sample(body, format) else { return false }
-            DispatchQueue.main.async { self.onSample(sample) }
+            let (picture, pointer) = PointerNote.take(from: body)
+            guard let format = format, let sample = Self.sample(picture, format) else { return false }
+            DispatchQueue.main.async { self.onSample(sample); if let pointer = pointer { self.onTheirPointer(pointer) } }
             link.send(.received)
             return true
         default: return false
@@ -610,35 +648,154 @@ final class WindowPicker: NSObject, SCContentSharingPickerObserver {
     func contentSharingPickerStartDidFailWithError(_ error: Error) { answer(.failure(error)) }
 }
 
+// Which part of the picture fills the view. The centre is a spot in the
+// picture, from its top left, so it survives a window or picture resize.
+struct PictureZoom: Equatable {
+    static let range: ClosedRange<CGFloat> = 1...6
+    private(set) var scale: CGFloat = 1 // 1 shows the whole picture.
+    private(set) var center = CGPoint(x: 0.5, y: 0.5)
+
+    // In view coordinates, which count up from the bottom.
+    func frame(in bounds: CGRect, video: CGSize) -> CGRect {
+        guard video.width > 0, video.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let fit = AVMakeRect(aspectRatio: video, insideRect: bounds)
+        let size = CGSize(width: fit.width * scale, height: fit.height * scale)
+        func start(_ size: CGFloat, _ room: CGFloat, _ center: CGFloat) -> CGFloat {
+            size <= room ? (room - size) / 2 : min(0, max(room - size, room / 2 - center * size))
+        }
+        return CGRect(x: bounds.minX + start(size.width, bounds.width, center.x), y: bounds.minY + start(size.height, bounds.height, 1 - center.y), width: size.width, height: size.height)
+    }
+    private mutating func place(_ frame: CGRect, in bounds: CGRect, video: CGSize) {
+        func settle(_ frame: CGRect) { center = CGPoint(x: (bounds.midX - frame.minX) / frame.width, y: (frame.maxY - bounds.midY) / frame.height) }
+        settle(frame); settle(self.frame(in: bounds, video: video)) // Again, now held to the edges.
+    }
+    // Whatever is under `point` stays under it.
+    mutating func zoom(to wanted: CGFloat, at point: CGPoint, in bounds: CGRect, video: CGSize) {
+        let old = frame(in: bounds, video: video), next = min(Self.range.upperBound, max(Self.range.lowerBound, wanted)), ratio = next / scale
+        guard next > 1 else { self = PictureZoom(); return }
+        scale = next
+        place(CGRect(x: point.x - (point.x - old.minX) * ratio, y: point.y - (point.y - old.minY) * ratio, width: old.width * ratio, height: old.height * ratio), in: bounds, video: video)
+    }
+    mutating func pan(x: CGFloat, y: CGFloat, in bounds: CGRect, video: CGSize) {
+        place(frame(in: bounds, video: video).offsetBy(dx: x, dy: y), in: bounds, video: video)
+    }
+    // Move only when the spot nears an edge, so the picture is not always sliding.
+    mutating func keepInView(_ spot: PointerUpdate, in bounds: CGRect, video: CGSize) {
+        let frame = self.frame(in: bounds, video: video), calm = bounds.insetBy(dx: bounds.width * 0.25, dy: bounds.height * 0.25)
+        let x = frame.minX + CGFloat(spot.x) / 65535 * frame.width, y = frame.maxY - CGFloat(spot.y) / 65535 * frame.height
+        pan(x: min(max(x, calm.minX), calm.maxX) - x, y: min(max(y, calm.minY), calm.maxY) - y, in: bounds, video: video)
+    }
+}
+
 final class ScreenView: NSView {
     let video = AVSampleBufferDisplayLayer()
+    // ponytail: the small map decodes the same stream a second time. Cheap in
+    // hardware; draw it from decoded pictures if that ever shows up in power use.
+    let map = AVSampleBufferDisplayLayer()
+    private let mapBox = CALayer(), mapView = CALayer()
     var onPointer: (PointerUpdate) -> Void = { _ in }
+    var onChange: () -> Void = {} // Zoom, follow or mouse activity.
+    private(set) var zoom = PictureZoom()
+    var follow = false { didSet { if follow, zoom.scale == 1 { zoomBy(2) }; onChange() } }
+    var videoSize = CGSize.zero { didSet { if videoSize != oldValue { arrange() } } }
+    private var draggingMap = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        video.videoGravity = .resizeAspect; video.backgroundColor = NSColor.black.cgColor
-        layer = video; wantsLayer = true
+        let root = CALayer(); root.backgroundColor = NSColor.black.cgColor; root.masksToBounds = true
+        video.videoGravity = .resize; map.videoGravity = .resize
+        root.addSublayer(video); root.addSublayer(mapBox)
+        mapBox.addSublayer(map); mapBox.addSublayer(mapView)
+        mapBox.cornerRadius = 7; mapBox.masksToBounds = true; mapBox.borderWidth = 2; mapBox.borderColor = NSColor.white.cgColor
+        map.zPosition = -1; mapView.borderWidth = 2; mapView.cornerRadius = 2
+        mapView.borderColor = NSColor.systemBlue.cgColor; mapView.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.18).cgColor
+        layer = root; wantsLayer = true
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
-        setAccessibilityLabel("Teammate's screen")
+        setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel("Teammate’s screen")
     }
     required init?(coder: NSCoder) { fatalError("not supported") }
 
+    func enqueue(_ sample: CMSampleBuffer) { video.enqueue(sample); map.enqueue(sample) }
+    var failed: Bool { video.status == .failed || map.status == .failed }
+    func flush() { video.flush(); map.flush() }
+
+    override func layout() { super.layout(); arrange() }
+    private var picture: CGRect { zoom.frame(in: bounds, video: videoSize) }
+    private func arrange(animated: Bool = false) {
+        CATransaction.begin(); defer { CATransaction.commit() }
+        if animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { CATransaction.setAnimationDuration(0.18) } else { CATransaction.setDisableActions(true) }
+        let area = picture
+        video.frame = area
+        mapBox.isHidden = zoom.scale == 1 || videoSize.width == 0
+        guard !mapBox.isHidden else { return }
+        let size = AVMakeRect(aspectRatio: videoSize, insideRect: CGRect(x: 0, y: 0, width: 180, height: 180)).size
+        mapBox.frame = CGRect(x: bounds.maxX - size.width - 14, y: bounds.maxY - size.height - 14, width: size.width, height: size.height)
+        map.frame = mapBox.bounds
+        let shown = bounds.intersection(area), k = size.width / area.width
+        mapView.frame = CGRect(x: (shown.minX - area.minX) * k, y: (shown.minY - area.minY) * k, width: shown.width * k, height: shown.height * k)
+    }
+    private func change(animated: Bool = false, _ edit: (inout PictureZoom) -> Void) {
+        edit(&zoom); arrange(animated: animated); onChange()
+    }
+
+    func zoomBy(_ factor: CGFloat) { change(animated: true) { $0.zoom(to: $0.scale * factor, at: CGPoint(x: bounds.midX, y: bounds.midY), in: bounds, video: videoSize) } }
+    @objc func zoomIn(_ sender: Any?) { zoomBy(1.5) }
+    @objc func zoomOut(_ sender: Any?) { zoomBy(1 / 1.5) }
+    @objc func zoomToFit(_ sender: Any?) { follow = false; change(animated: true) { $0 = PictureZoom() } }
+    func theirPointer(_ spot: PointerUpdate) {
+        guard follow, zoom.scale > 1 else { return }
+        zoom.keepInView(spot, in: bounds, video: videoSize); arrange()
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func keyDown(with event: NSEvent) {
+        switch event.charactersIgnoringModifiers {
+        case "+", "=": zoomIn(nil)
+        case "-": zoomOut(nil)
+        case "0": zoomToFit(nil)
+        default: super.keyDown(with: event)
+        }
+    }
+    override func magnify(with event: NSEvent) { change { $0.zoom(to: $0.scale * (1 + event.magnification), at: convert(event.locationInWindow, from: nil), in: bounds, video: videoSize) } }
+    override func smartMagnify(with event: NSEvent) { change(animated: true) { $0.zoom(to: $0.scale > 1 ? 1 : 2.5, at: convert(event.locationInWindow, from: nil), in: bounds, video: videoSize) } }
+    override func scrollWheel(with event: NSEvent) {
+        let step: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 12
+        if event.modifierFlags.contains(.command) {
+            change { $0.zoom(to: $0.scale * exp(event.scrollingDeltaY * step * 0.01), at: convert(event.locationInWindow, from: nil), in: bounds, video: videoSize) }
+        } else if zoom.scale > 1 {
+            if follow { follow = false }
+            change { $0.pan(x: event.scrollingDeltaX * step, y: -event.scrollingDeltaY * step, in: bounds, video: videoSize) }
+        }
+        report(event, pressed: false)
+    }
+
     // Black bars around the picture are not part of their screen.
-    static func pointer(at point: NSPoint, in bounds: NSRect, video: CGSize, pressed: Bool) -> PointerUpdate {
-        let area = video.width > 0 && video.height > 0 ? AVMakeRect(aspectRatio: video, insideRect: bounds) : bounds
+    static func pointer(at point: NSPoint, in area: NSRect, pressed: Bool) -> PointerUpdate {
         guard area.width > 0, area.height > 0, area.contains(point) else { return PointerUpdate(x: 0, y: 0, visible: false, pressed: false) }
         return PointerUpdate(x: UInt16((point.x - area.minX) / area.width * 65535), y: UInt16((area.maxY - point.y) / area.height * 65535), visible: true, pressed: pressed)
     }
-    var videoSize = CGSize.zero
     private func report(_ event: NSEvent, pressed: Bool) {
-        onPointer(Self.pointer(at: convert(event.locationInWindow, from: nil), in: bounds, video: videoSize, pressed: pressed))
+        let point = convert(event.locationInWindow, from: nil)
+        if draggingMap || (!mapBox.isHidden && mapBox.frame.contains(point)) { hidePointer() } else { onPointer(Self.pointer(at: point, in: picture, pressed: pressed)) }
+        onChange()
+    }
+    private func hidePointer() { onPointer(PointerUpdate(x: 0, y: 0, visible: false, pressed: false)) }
+    private func moveMap(_ event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil), area = picture, k = area.width / mapBox.frame.width
+        let x = area.minX + (point.x - mapBox.frame.minX) * k, y = area.minY + (point.y - mapBox.frame.minY) * k
+        if follow { follow = false }
+        change { $0.pan(x: bounds.midX - x, y: bounds.midY - y, in: bounds, video: videoSize) }
     }
     override func mouseMoved(with event: NSEvent) { report(event, pressed: false) }
     override func mouseEntered(with event: NSEvent) { report(event, pressed: false) }
-    override func mouseDown(with event: NSEvent) { report(event, pressed: true) }
-    override func mouseDragged(with event: NSEvent) { report(event, pressed: true) }
-    override func mouseUp(with event: NSEvent) { report(event, pressed: false) }
-    override func mouseExited(with event: NSEvent) { onPointer(PointerUpdate(x: 0, y: 0, visible: false, pressed: false)) }
+    override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        draggingMap = !mapBox.isHidden && mapBox.frame.contains(convert(event.locationInWindow, from: nil))
+        if draggingMap { moveMap(event) } else { report(event, pressed: true) }
+    }
+    override func mouseDragged(with event: NSEvent) { if draggingMap { moveMap(event) } else { report(event, pressed: true) } }
+    override func mouseUp(with event: NSEvent) { report(event, pressed: false); draggingMap = false }
+    override func mouseExited(with event: NSEvent) { hidePointer() }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -647,43 +804,78 @@ final class PointerOverlay {
     private let panel: NSPanel
     private let view: PointerView
     private let displayID: CGDirectDisplayID? // nil when sharing a window.
+    private let windowID: CGWindowID?
+    private var last: (update: PointerUpdate, placement: WindowPlacement?)?
+    private var timer: Timer?
 
-    init(name: String, displayID: CGDirectDisplayID?) {
-        self.displayID = displayID
-        view = PointerView(name: name)
+    init(name: String, color: NSColor, displayID: CGDirectDisplayID?, windowID: CGWindowID? = nil) {
+        self.displayID = displayID; self.windowID = windowID
+        view = PointerView(name: name, color: color)
         panel = NSPanel(contentRect: view.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = view; panel.isReleasedWhenClosed = false
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false
-        panel.ignoresMouseEvents = true; panel.level = .screenSaver; panel.hidesOnDeactivate = false
+        panel.ignoresMouseEvents = true; panel.level = .screenSaver; panel.hidesOnDeactivate = false; panel.canHide = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
     }
 
     static func location(_ update: PointerUpdate, in frame: NSRect) -> NSPoint {
         NSPoint(x: frame.minX + CGFloat(update.x) / 65535 * frame.width, y: frame.maxY - CGFloat(update.y) / 65535 * frame.height)
     }
+    // Whether the shared window is what a person sees at this point (from the top
+    // left), and not something covering it or another Space. `list` is front to back.
+    static func showsShared(_ point: CGPoint, windowID: CGWindowID?, frame: CGRect, list: [[CFString: Any]], own: pid_t = ProcessInfo.processInfo.processIdentifier) -> Bool {
+        func bounds(_ info: [CFString: Any]) -> CGRect { (info[kCGWindowBounds] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } ?? .null }
+        // Without a number, the window is known by its place.
+        func isShared(_ info: [CFString: Any]) -> Bool { windowID.map { info[kCGWindowNumber] as? CGWindowID == $0 } ?? (bounds(info) == frame) }
+        // Menus, the Dock and this app's own overlays float higher and hide nothing for long.
+        let windows = list.filter { ($0[kCGWindowLayer] as? Int).map { (0..<20).contains($0) } ?? false && $0[kCGWindowAlpha] as? Double != 0 }
+        guard let shared = windows.first(where: isShared) else { return false }
+        for info in windows where bounds(info).contains(point) {
+            if isShared(info) { return true }
+            // A sheet belongs to the window it sits in, and is in the picture.
+            let owner = info[kCGWindowOwnerPID] as? pid_t
+            if owner != own, owner == shared[kCGWindowOwnerPID] as? pid_t, bounds(shared).contains(bounds(info)) { continue }
+            return false
+        }
+        return false
+    }
+
     func show(_ update: PointerUpdate, in placement: WindowPlacement?) {
-        let point = displayID == nil
-            ? placement?.location(update, primaryHeight: NSScreen.screens.first?.frame.height ?? 0)
+        last = (update, placement)
+        // A pointer at rest must also go when the window is covered or left behind.
+        if !update.visible || displayID != nil { timer?.invalidate(); timer = nil }
+        else if timer == nil { timer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in if let self = self, let last = self.last { self.place(last.update, in: last.placement) } } }
+        place(update, in: placement)
+    }
+    private func place(_ update: PointerUpdate, in placement: WindowPlacement?) {
+        let top = NSScreen.screens.first?.frame.height ?? 0
+        var point = displayID == nil
+            ? placement?.location(update, primaryHeight: top)
             : NSScreen.with(displayID!).map { Self.location(update, in: $0.frame) }
+        if displayID == nil, let spot = point, let placement = placement {
+            let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
+            if !Self.showsShared(CGPoint(x: spot.x, y: top - spot.y), windowID: windowID, frame: placement.onScreen, list: list) { point = nil }
+        }
         guard update.visible, let point = point else { panel.orderOut(nil); return }
         view.pressed = update.pressed
         panel.setFrameOrigin(NSPoint(x: point.x - view.tip.x, y: point.y - view.tip.y))
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
-    func close() { panel.close() }
+    func close() { timer?.invalidate(); timer = nil; last = nil; panel.close() }
 }
 
 final class PointerView: NSView {
     let tip = NSPoint(x: 22, y: 48)
     let nameTag: NSAttributedString
     var pressed = false { didSet { if pressed != oldValue { needsDisplay = true } } }
-    init(name: String) {
+    let color: NSColor
+    init(name: String, color: NSColor) {
+        self.color = color
         nameTag = NSAttributedString(string: name.count > 24 ? name.prefix(23) + "…" : name, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.white])
         super.init(frame: NSRect(x: 0, y: 0, width: nameTag.size().width + 60, height: 70))
     }
     required init?(coder: NSCoder) { fatalError("not supported") }
     override func draw(_ dirtyRect: NSRect) {
-        let color = NSColor(srgbRed: 0.85, green: 0.15, blue: 0.45, alpha: 1)
         if pressed {
             let ring = NSBezierPath(ovalIn: NSRect(x: tip.x - 18, y: tip.y - 18, width: 36, height: 36))
             color.withAlphaComponent(0.25).setFill(); ring.fill(); color.setStroke(); ring.lineWidth = 2; ring.stroke()

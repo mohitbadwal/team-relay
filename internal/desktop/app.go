@@ -27,6 +27,7 @@ import (
 	"github.com/mohitbadwal/team-relay/internal/lifecycle"
 	"github.com/mohitbadwal/team-relay/internal/privatefs"
 	"github.com/mohitbadwal/team-relay/internal/protocol"
+	"github.com/mohitbadwal/team-relay/internal/receiver"
 )
 
 type app struct {
@@ -120,6 +121,12 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 			return value, nil
 		}
 		return map[string]string{"text": string(payload)}, nil
+	case "activity":
+		entries, err := receiver.ReadActivity(a.settings.StateDir)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"entries": entries}, nil
 	case "teammates":
 		relay, err := a.relay()
 		if err != nil {

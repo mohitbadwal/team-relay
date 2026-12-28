@@ -186,7 +186,7 @@ if [ "$goos" = darwin ] && [ "$headless" -eq 0 ]; then
   sh "$script_dir/scripts/build-macos-app.sh" "$prefix" "$relay_conf_file"
   if [ "$no_open" -eq 0 ]; then
     open "$prefix/Team Relay.app"
-    printf '\nContinue in the setup window. After connecting, use the TR menu-bar icon.\n'
+    printf '\nContinue in the setup window. After connecting, use the Team Relay icon in the menu bar.\n'
   fi
   exit 0
 fi

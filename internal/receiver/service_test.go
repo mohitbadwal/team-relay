@@ -1154,7 +1154,7 @@ func TestReconcileCancellationStopsActiveRuntime(t *testing.T) {
 	pending, _ := NewPendingStore(filepath.Join(t.TempDir(), "state", "pending.json"))
 	service, _ := NewService(ServiceConfig{
 		Client: relay, Controller: controller, Pending: pending,
-		DisplayName: "Recipient", DeviceName: "Laptop", HeartbeatInterval: time.Hour,
+		DisplayName: "Recipient", DeviceName: "Laptop", WorkDir: "/work", HeartbeatInterval: time.Hour,
 	})
 	putBoundApprovalClaim(t, service, notice, "agent_recipient")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1187,6 +1187,10 @@ func TestReconcileCancellationStopsActiveRuntime(t *testing.T) {
 	}
 	if _, ok := service.mutations.Get(notice.RequestID); ok {
 		t.Fatal("cancelled request retained its mutation journal")
+	}
+	entries, err := ReadActivity(filepath.Dir(pending.path))
+	if err != nil || len(entries) != 1 || entries[0].Status != protocol.StatusCancelled || entries[0].FinishedAt == nil || entries[0].WorkDir != "/work" || entries[0].Policy != string(relayruntime.PolicyReadOnly) {
+		t.Fatalf("activity = %+v, error %v", entries, err)
 	}
 	cancel()
 	if err := <-done; err != nil {

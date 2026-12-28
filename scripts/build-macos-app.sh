@@ -11,6 +11,7 @@ command -v swiftc >/dev/null 2>&1 || { printf 'Install Apple Command Line Tools 
 bundle="$prefix/Team Relay.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$script_dir/desktop/macos/Info.plist" "$bundle/Contents/Info.plist"
+cp "$script_dir/desktop/macos/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
 /usr/libexec/PlistBuddy -c "Add :TeamRelayServiceConfig string $conf" "$bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$bundle/Contents/Info.plist"
 for binary in team-relay team-relay-agent team-relay-mcp; do
@@ -18,6 +19,6 @@ for binary in team-relay team-relay-agent team-relay-mcp; do
 done
 swiftc -O -target "$(uname -m)-apple-macos13.0" \
   -framework AppKit -framework ServiceManagement \
-  "$script_dir/desktop/macos/TeamRelay.swift" "$script_dir/desktop/macos/ScreenShare.swift" -o "$bundle/Contents/MacOS/TeamRelay"
+  "$script_dir"/desktop/macos/*.swift -o "$bundle/Contents/MacOS/TeamRelay"
 codesign --force --deep --sign - "$bundle" >/dev/null 2>&1
 printf 'Menu-bar app ready: %s\n' "$bundle"
