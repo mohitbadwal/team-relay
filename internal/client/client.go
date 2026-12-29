@@ -176,6 +176,30 @@ func (c *Client) Enroll(ctx context.Context, request EnrollmentRequest) (*Enroll
 	return &out, nil
 }
 
+// CheckServer reports whether a Team Relay server answers at an address. It
+// sends no credential, so an address with a typing mistake learns nothing.
+func CheckServer(ctx context.Context, rawURL string) error {
+	c, err := New(rawURL, "none", nil)
+	if err != nil {
+		return err
+	}
+	var out struct {
+		Name string `json:"name"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/server-info", nil, nil, &out); err != nil {
+		return err
+	}
+	if out.Name != "team-relay" {
+		return errors.New("the answer is not from Team Relay")
+	}
+	return nil
+}
+
+// CheckCredential reports whether the relay knows this device.
+func (c *Client) CheckCredential(ctx context.Context) error {
+	return c.doJSON(ctx, http.MethodGet, "/v1/me", nil, nil, nil)
+}
+
 // SetPermissionProfile changes this device's own permission profile, which every
 // heartbeat has to match. An older relay answers 404.
 func (c *Client) SetPermissionProfile(ctx context.Context, profile string) error {

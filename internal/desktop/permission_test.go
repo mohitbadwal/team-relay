@@ -46,13 +46,13 @@ type permissionTest struct {
 	path  string
 }
 
-func startPermissionTest(t *testing.T, runtimeID, mode string, wrap func(http.Handler) http.Handler) permissionTest {
+// startTestRelay returns a relay, its handler, and a way to invite someone.
+func startTestRelay(t *testing.T, wrap func(http.Handler) http.Handler) (*httptest.Server, func() string) {
 	t.Helper()
 	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	t.Cleanup(func() { _ = rdb.Close() })
 	bootstrap, _ := auth.NewToken(auth.TokenBootstrap)
 	admin, _ := auth.NewToken(auth.TokenAdmin)
-	device, _ := auth.NewToken(auth.TokenDevice)
 	collab, hub := collaboration.NewRedisStore(rdb), collaboration.NewHub()
 	handler := server.NewHandler(store.NewRedis(rdb), server.Config{BootstrapToken: bootstrap, RevocationEvicter: collaboration.NewRevocationEvicter(collab, hub)}, nil)
 	mux := http.NewServeMux()
@@ -60,26 +60,35 @@ func startPermissionTest(t *testing.T, runtimeID, mode string, wrap func(http.Ha
 	collaboration.NewHandler(collab, handler.AuthenticateRequest, hub, nil).RegisterRoutes(mux)
 	relay := httptest.NewServer(wrap(mux))
 	t.Cleanup(relay.Close)
-	post := func(path, token string, input map[string]any) map[string]any {
-		t.Helper()
-		payload, _ := json.Marshal(input)
-		request, _ := http.NewRequest(http.MethodPost, relay.URL+path, bytes.NewReader(payload))
-		request.Header.Set("Authorization", "Bearer "+token)
-		request.Header.Set("Content-Type", "application/json")
-		response, err := relay.Client().Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		var output map[string]any
-		if err := json.NewDecoder(response.Body).Decode(&output); err != nil || response.StatusCode != http.StatusCreated {
-			t.Fatalf("%s = %d %v %v", path, response.StatusCode, output, err)
-		}
-		return output
+	postTo(t, relay.URL+"/v1/bootstrap", bootstrap, map[string]any{"organization_name": "Test", "admin_display_name": "Admin", "admin_email": "admin@example.test", "admin_token_hash": auth.Hash(admin), "idempotency_key": "tr_bootstrap_" + strings.Repeat("a", 64)})
+	return relay, func() string {
+		return postTo(t, relay.URL+"/v1/admin/invites", admin, map[string]any{"display_name": "Alice", "expires_in_seconds": 600})["invite_token"].(string)
 	}
-	post("/v1/bootstrap", bootstrap, map[string]any{"organization_name": "Test", "admin_display_name": "Admin", "admin_email": "admin@example.test", "admin_token_hash": auth.Hash(admin), "idempotency_key": "tr_bootstrap_" + strings.Repeat("a", 64)})
-	invite := post("/v1/admin/invites", admin, map[string]any{"display_name": "Alice", "expires_in_seconds": 600})["invite_token"].(string)
-	post("/v1/enroll", invite, map[string]any{"device_name": "Laptop", "runtime": runtimeID, "permission_profile": mode, "device_token_hash": auth.Hash(device), "idempotency_key": "tr_enroll_" + strings.Repeat("b", 64)})
+}
+
+func postTo(t *testing.T, url, token string, input map[string]any) map[string]any {
+	t.Helper()
+	payload, _ := json.Marshal(input)
+	request, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(payload))
+	request.Header.Set("Authorization", "Bearer "+token)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var output map[string]any
+	if err := json.NewDecoder(response.Body).Decode(&output); err != nil || response.StatusCode != http.StatusCreated {
+		t.Fatalf("%s = %d %v %v", url, response.StatusCode, output, err)
+	}
+	return output
+}
+
+func startPermissionTest(t *testing.T, runtimeID, mode string, wrap func(http.Handler) http.Handler) permissionTest {
+	t.Helper()
+	relay, invite := startTestRelay(t, wrap)
+	device, _ := auth.NewToken(auth.TokenDevice)
+	postTo(t, relay.URL+"/v1/enroll", invite(), map[string]any{"device_name": "Laptop", "runtime": runtimeID, "permission_profile": mode, "device_token_hash": auth.Hash(device), "idempotency_key": "tr_enroll_" + strings.Repeat("b", 64)})
 
 	state := filepath.Join(t.TempDir(), "state")
 	if err := privatefs.EnsureDirectory(state); err != nil {
