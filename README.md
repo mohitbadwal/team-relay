@@ -383,9 +383,11 @@ may ask again after you rebuild it.
   running Codex under a `read_only` profile it cannot fully honor.
 - `guarded_write` — **Auto** in the app and the default for new setups. Enables
   normal editing and tools for recipient-selected directories, without asking for
-  each step. `rm`, `unlink`, `find … -delete`, `git reset --hard`, `sudo` and
-  similar commands are blocked; add your own with `denied_commands`, where `*`
-  stands for anything. A script can still delete files. Command-pattern and
+  each step, including pushes, comments, reviews and approvals a request asks
+  for, under your accounts. `rm`, `unlink`, `find … -delete`, `git reset --hard`,
+  forced pushes, `sudo`, `shutdown` and similar commands are blocked; add your
+  own with `denied_commands`, where `*` stands for anything. A script can still
+  delete files. Command-pattern and
   nested-relay denial are best-effort where a provider CLI has no stronger
   primitive. Claude Code may inherit its frozen, filtered MCP set. Current Codex
   recipient runs must keep MCP inheritance off.
