@@ -102,9 +102,10 @@ Seeing what you asked needs the relay to be updated too. With an older relay
 requests still work, without these details or what you asked.
 
 Click the Team Relay icon in the menu bar to open the window at whatever is
-waiting for you. A new request arrives as a notification with a sound; clicking
-it opens that request, and nothing is allowed from the notification itself. In
-the window you can:
+waiting for you. A new request arrives as a notification with a short tune, and
+an offer to show you a screen rings longer. You can hear both in **Settings**.
+Clicking the notification opens that request, and nothing is allowed from the
+notification itself. In the window you can:
 
 - Allow a request once, for this conversation for 30 minutes, always for that
   teammate or always for your team. You can also decline it or reply yourself.

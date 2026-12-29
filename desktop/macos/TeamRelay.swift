@@ -15,6 +15,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var enrolled = false
     var pending: [[String: Any]] = []
     var seen = Set<String>()
+    var tune: NSSound? // Kept while it plays.
     var info: [String: Any] = [:]
     var setupBusy = false
     var menuTracking = false
