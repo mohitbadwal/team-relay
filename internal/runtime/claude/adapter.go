@@ -696,6 +696,10 @@ func claudeDeniedTools(policy relayruntime.Policy) []string {
 	}
 	for _, command := range policy.DeniedCommands {
 		denied = append(denied, "Bash("+command+" *)")
+		if strings.Contains(command, "*") {
+			// Claude lets the last " *" match nothing only when it is the one *.
+			denied = append(denied, "Bash("+command+")")
+		}
 	}
 	sort.Strings(denied)
 	return compact(denied)

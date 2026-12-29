@@ -46,8 +46,22 @@ The installer opens **Team Relay.app**. There are two short screens:
 
 1. Paste the **relay address and invitation** your admin sent you. Your name
    is prefilled.
-2. Choose **Claude Code or Codex**, your usual **working folder**, and
-   **read-only or guarded tools**, then click **Connect**.
+2. Choose **Claude Code or Codex**, your usual **working folder**, and what an
+   allowed request may do: **Auto** or **Read-only**. Then click **Connect**.
+
+You still allow each request. On **Auto**, which is preselected, your agent then
+works on it without asking again: it can change files, run commands and use the
+network on your computer. `rm` and similar commands are blocked, but this is not
+a sandbox. On **Read-only** it can only look at files.
+
+To change this later, open **Setup and repair…** from the menu bar icon. You need
+no new invitation, but your team's relay has to be up to date. Without the app:
+
+```bash
+bin/team-relay app --service-config "$PWD/team-relay.conf" permission guarded_write  # or read_only
+```
+
+This restarts your connection and clears the approvals you saved.
 
 Model overrides and outbound file sharing are optional settings. Skills are
 **always included**—there is no separate skill-install prompt. Connect registers
@@ -93,8 +107,9 @@ The app is built at `bin/Team Relay.app`; reopen it from Finder. This is a
 **source-built preview**, not yet a signed/notarized download or a Windows/Linux
 tray release. Native Windows/Linux binaries and the advanced headless setup
 remain available; they do not yet have this UI. External adapters also use the
-advanced setup for now. Runtime configuration changes after enrollment still
-use `config.yaml`; the app does not yet include a profile editor.
+advanced setup for now. Other runtime settings, including custom permissions,
+still use `config.yaml`; the app does not yet include a profile editor. After you
+edit `policy.mode` there, choose **Finish setup** so that the relay accepts it.
 
 ### Send a request from your agent
 
@@ -113,7 +128,7 @@ Their menu-bar app asks for approval. The answer and any returned files come
 back to **your agent chat**. No sender command or separate sender app is needed.
 
 The receiving runtime's tools remain governed by local policy. In particular,
-the current Codex adapter requires guarded tools and disables inherited MCPs
+the current Codex adapter requires Auto and disables inherited MCPs
 **inside incoming teammate sessions**. This does not disable the outgoing MCP
 installed in your normal Codex chat. Choose Claude Code when incoming work needs
 supported local MCPs or the strict shell-disabled read-only profile.
@@ -366,10 +381,14 @@ may ask again after you rebuild it.
   operating-system filesystem sandbox. Codex has native write denial but no
   portable shell-disable control, so the receiver fails closed instead of
   running Codex under a `read_only` profile it cannot fully honor.
-- `guarded_write` — enables normal editing and tools for recipient-selected
-  directories. Command-pattern and nested-relay denial are best-effort where a
-  provider CLI has no stronger primitive. Claude Code may inherit its frozen,
-  filtered MCP set. Current Codex recipient runs must keep MCP inheritance off.
+- `guarded_write` — **Auto** in the app and the default for new setups. Enables
+  normal editing and tools for recipient-selected directories, without asking for
+  each step. `rm`, `unlink`, `find … -delete`, `git reset --hard`, `sudo` and
+  similar commands are blocked; add your own with `denied_commands`, where `*`
+  stands for anything. A script can still delete files. Command-pattern and
+  nested-relay denial are best-effort where a provider CLI has no stronger
+  primitive. Claude Code may inherit its frozen, filtered MCP set. Current Codex
+  recipient runs must keep MCP inheritance off.
 - `custom` — recipient-owned `allow_writes`, `allow_shell`, `allow_mcps`,
   `network`, and additional denied-command settings. Per-MCP allowlists and
   independently disabling inherited memories/skills are not implemented.
@@ -377,10 +396,10 @@ may ask again after you rebuild it.
   denied, because Bash itself can modify files.
 
 Runtime adapters report `native`, `tool_level`, `best_effort`, or `unsupported`
-enforcement. In the current preview, the receiver refuses Allow Once for any
-request containing a read-only workspace when the recipient's local profile
-allows writes; mixed per-workspace access is not supported by any adapter. See the
-[runtime guide](docs/runtime-adapters.md) for the exact boundaries.
+enforcement. A request that asks only for read-only workspaces runs read-only,
+even on Auto, if the runtime can enforce that. Mixed per-workspace access is not
+supported by any adapter. See the [runtime guide](docs/runtime-adapters.md) for
+the exact boundaries.
 
 Runtime children receive a small operational environment by default. A
 recipient can opt in additional variable names with `environment_allowlist`;

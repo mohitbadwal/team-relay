@@ -90,6 +90,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/bootstrap", h.bootstrap)
 	mux.HandleFunc("POST /v1/enroll", h.enroll)
 	mux.HandleFunc("GET /v1/me", h.me)
+	mux.HandleFunc("PUT /v1/me/permission-profile", h.setPermissionProfile)
 	mux.HandleFunc("POST /v1/admin/credential/rotate", h.rotateAdminCredential)
 	mux.HandleFunc("POST /v1/admin/invites", h.createInvite)
 	mux.HandleFunc("GET /v1/admin/invites", h.listInvites)
@@ -275,6 +276,27 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"principal": principal})
+}
+
+func (h *Handler) setPermissionProfile(w http.ResponseWriter, r *http.Request) {
+	principal, err := h.AuthenticateRequest(r)
+	if err != nil {
+		h.handleStoreError(w, "authenticate request", err)
+		return
+	}
+	var request struct {
+		PermissionProfile string `json:"permission_profile"`
+	}
+	if err := decodeJSON(w, r, &request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	device, err := h.repository.SetPermissionProfile(r.Context(), principal, request.PermissionProfile)
+	if err != nil {
+		h.handleStoreError(w, "change permission profile", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"device": device})
 }
 
 func (h *Handler) createInvite(w http.ResponseWriter, r *http.Request) {

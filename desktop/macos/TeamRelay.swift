@@ -309,7 +309,10 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         modelField.placeholderString = "Agent default (optional override)"
         runtimeChoice.removeAllItems(); runtimeChoice.addItems(withTitles: ["Choose your agent", "Claude Code", "Codex"])
         runtimeChoice.target = self; runtimeChoice.action = #selector(runtimeChanged)
-        permissionChoice.addItems(withTitles: ["Choose permissions", "Read-only tools", "Guarded tools (files, shell and supported MCPs)"])
+        permissionChoice.autoenablesItems = false
+        permissionChoice.addItems(withTitles: ["Choose permissions", "Read-only: looks at files, changes nothing", "Auto: edits files and runs commands"])
+        permissionChoice.item(at: 0)?.isEnabled = false; permissionChoice.selectItem(at: 2)
+        permissionChoice.target = self; permissionChoice.action = #selector(permissionChanged)
         loginCheck.state = .on
         let browse = NSButton(title: "Choose…", target: self, action: #selector(chooseFolder)); browse.bezelStyle = .rounded
         connectButton.target = self; connectButton.action = #selector(connect); connectButton.bezelStyle = .rounded; connectButton.bezelColor = .systemBlue
@@ -344,7 +347,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
             label("Send requests from your usual chat. Approve incoming work from the Team Relay icon in the menu bar.", secondary: true),
             field("Agent for sending and receiving", runtimeChoice),
             field("Working folder", row([folderField, browse])),
-            field("Tools for teammate requests", permissionChoice, hint: "You still approve incoming work. Guarded tools are not an OS sandbox. Codex requires guarded tools; its receiving sessions cannot inherit local MCPs yet."),
+            field("What an allowed request may do", permissionChoice, hint: "You still allow each request. On Auto, your agent then works without asking again: it can change files, run commands and use the network on this Mac. rm and similar commands are blocked, but this is not a sandbox. Codex works only on Auto."),
             advancedToggle, advanced, loginCheck,
             setupMessage, row(enrolled ? [connectButton] : [back, connectButton])
         ], spacing: 12)
@@ -367,12 +370,23 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         }
         inviteField.stringValue = ""; inviteField.placeholderString = "Already joined — no new invitation needed"
         for control in [serverField, inviteField, nameField, folderField, modelField] { control.isEnabled = false }
-        runtimeChoice.isEnabled = false; permissionChoice.isEnabled = false; filesCheck.isEnabled = false
-        permissionChoice.selectItem(at: (info["permission"] as? String == "read_only") ? 1 : 2)
+        runtimeChoice.isEnabled = false; filesCheck.isEnabled = false
+        let current = ["read_only", "guarded_write"].firstIndex(of: info["permission"] as? String ?? "")
+        if current == nil && permissionChoice.numberOfItems == 3 { permissionChoice.addItem(withTitle: "Custom: set in config.yaml") }
+        permissionChoice.selectItem(at: current.map { $0 + 1 } ?? 3)
+        permissionChoice.isEnabled = current != nil && info["runtime"] as? String != "external"
+        permissionChoice.item(at: 1)?.isEnabled = info["runtime"] as? String != "codex"
         modelField.stringValue = info["model"] as? String ?? ""
-        connectButton.title = "Finish setup / repair integration"
-        if info["runtime"] as? String == "external" { connectButton.title = "Check receiving agent" }
-        setupMessage.stringValue = "Your enrollment is saved. Finish setup checks the agent, installs missing MCP/skills and starts the connection. Existing integrations and customized skills are not overwritten. Runtime settings remain in config.yaml for this preview."
+        permissionChanged()
+        setupMessage.stringValue = "Your enrollment is saved. Finish setup checks the agent, installs missing MCP/skills and starts the connection. Existing integrations and customized skills are not overwritten. Other runtime settings remain in config.yaml for this preview."
+    }
+
+    var chosenPermission: String { permissionChoice.indexOfSelectedItem == 1 ? "read_only" : "guarded_write" }
+    var permissionEdited: Bool { enrolled && permissionChoice.isEnabled && chosenPermission != info["permission"] as? String }
+
+    @objc func permissionChanged() {
+        guard enrolled else { return }
+        connectButton.title = permissionEdited ? "Save and restart connection" : info["runtime"] as? String == "external" ? "Check receiving agent" : "Finish setup / repair integration"
     }
 
     @objc func runtimeChanged() {
@@ -401,11 +415,12 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         if !enrolled && serverField.stringValue.lowercased().hasPrefix("http://") {
             if !confirm("Use an unencrypted connection?", "HTTP sends invitation tokens, messages and files without encryption. Use this only on a trusted test LAN. Use HTTPS for a shared deployment.", button: "Use this test connection") { return }
         }
+        if permissionEdited { savePermission(); return }
         setupBusy = true; connectButton.isEnabled = false
         setupMessage.stringValue = "Connecting your agent… Enrolling, installing MCP and skills, checking the runtime, and starting your connection."
         let input: [String: Any] = ["server": serverField.stringValue, "invite": inviteField.stringValue, "name": nameField.stringValue,
             "runtime": runtimeChoice.indexOfSelectedItem == 1 ? "claude-code" : "codex", "work_dir": folderField.stringValue,
-            "permission": permissionChoice.indexOfSelectedItem == 1 ? "read_only" : "guarded_write", "model": modelField.stringValue,
+            "permission": chosenPermission, "model": modelField.stringValue,
             "share_files": filesCheck.state == .on]
         var connected = false
         call([enrolled ? "finish" : "join"], input: enrolled ? nil : input) { result in
@@ -432,6 +447,25 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
                     self.refresh(); self.rebuildMenu()
                 }
                 if connected { self.showMain() }
+            }
+        }
+    }
+
+    func savePermission() {
+        let mode = chosenPermission
+        if mode == "guarded_write" && !confirm("Let allowed requests change files and run commands?", "Your agent will then work on them without asking you again. You still allow each request, and approvals you saved before are cleared.", button: "Use Auto") { return }
+        setupBusy = true; connectButton.isEnabled = false
+        setupMessage.stringValue = "Changing permissions and restarting your connection…"
+        call(["permission", mode]) { result in
+            self.setupBusy = false; self.connectButton.isEnabled = true
+            switch result {
+            case .success: self.setupMessage.stringValue = mode == "read_only" ? "Saved. Allowed requests can now only read." : "Saved. Allowed requests can now change files and run commands."
+            case .failure(let error): self.setupMessage.stringValue = error.localizedDescription; self.showError(error.localizedDescription)
+            }
+            let message = self.setupMessage.stringValue
+            self.call(["info"]) { result in // It shows what was really saved.
+                if case .success(let value) = result, let info = value as? [String: Any] { self.info = info; self.applyEnrolledState(); self.setupMessage.stringValue = message }
+                self.refresh()
             }
         }
     }
@@ -474,7 +508,9 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         details.maximumNumberOfLines = 6; details.isHidden = details.stringValue.isEmpty
         let attachments = notice["attachments"] as? [Any] ?? []
         let modes = (notice["requested_access"] as? [[String: Any]] ?? []).map { $0["mode"] as? String }
-        let rules = !modes.isEmpty && modes.allSatisfy { $0 == "read_only" } ? "Read-only: no changes, no commands" : "Your local tool rules still apply"
+        let permission = info["permission"] as? String
+        let rules = permission == "read_only" || !modes.isEmpty && modes.allSatisfy { $0 == "read_only" } ? "Read-only: no changes, no commands"
+            : permission == "guarded_write" ? "Auto: can change files and run commands" : "Your local tool rules still apply"
         let body = stack([label(forPerson ? "\(name) sent this to you" : "\(name) is asking your agent", size: 17, weight: .semibold), label(title, weight: .medium), preview, details,
             label("\(attachments.count) file(s) · \(rules)", size: 11, secondary: true), row([inspect, reply]), scope, session, row([deny, allow])])
         mount(body, in: panel, inset: 18)

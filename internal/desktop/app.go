@@ -83,6 +83,11 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		return a.join(ctx, in)
 	case "finish":
 		return a.finish(ctx)
+	case "permission":
+		if len(args) != 2 {
+			return nil, errors.New("permission requires read_only or guarded_write")
+		}
+		return a.setPermission(ctx, args[1])
 	case "status":
 		var output bytes.Buffer
 		err := lifecycle.Run(ctx, "receiver", "status", a.serviceConfig, false, &output, &output)
@@ -250,7 +255,7 @@ func validateJoin(input *joinInput) error {
 		return errors.New("choose a tool permission level")
 	}
 	if input.Runtime == "codex" && input.Permission == "read_only" {
-		return errors.New("Codex does not support the shell-disabled read-only profile; choose Claude Code for read-only, or explicitly select guarded tools")
+		return errors.New("Codex does not support the shell-disabled read-only profile; choose Claude Code for read-only, or select Auto")
 	}
 	if !filepath.IsAbs(input.WorkDir) {
 		return errors.New("choose an absolute working folder")
@@ -316,6 +321,12 @@ func (a app) finish(ctx context.Context) (any, error) {
 		return nil, err
 	}
 	id := cfg.Profiles[cfg.Receiver.Profile].Runtime
+	// Repair a connection the relay refuses because policy.mode was edited in
+	// config.yaml. An older relay cannot do this, and an unreachable one is
+	// reported when the connection starts.
+	if relay, err := a.relay(); err == nil {
+		_ = relay.SetPermissionProfile(ctx, cfg.Profiles[cfg.Receiver.Profile].Policy.Mode)
+	}
 	if err := a.installIntegration(ctx, id); err != nil {
 		return nil, fmt.Errorf("enrollment saved. Agent integration needs attention: %w. Use Finish setup to retry without a new invitation", err)
 	}
@@ -326,17 +337,24 @@ func (a app) finish(ctx context.Context) (any, error) {
 	if err := lifecycle.Run(ctx, "receiver", "start", a.serviceConfig, false, &output, &output); err != nil {
 		return nil, fmt.Errorf("integration installed; could not start your connection: %w", err)
 	}
+	if err := a.waitReady(ctx); err != nil {
+		return nil, fmt.Errorf("MCP and skills installed, but %w", err)
+	}
+	return map[string]any{"ready": true, "message": "MCP and skills installed. Your connection is running. Start a new chat in your agent to load Team Relay."}, nil
+}
+
+func (a app) waitReady(ctx context.Context) error {
 	for attempt := 0; attempt < 20; attempt++ {
 		if a.healthy(ctx) {
-			return map[string]any{"ready": true, "message": "MCP and skills installed. Your connection is running. Start a new chat in your agent to load Team Relay."}, nil
+			return nil
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	return nil, errors.New("MCP and skills installed, but the connection did not become ready. Open Logs or Check setup in the menu, then retry")
+	return errors.New("the connection did not become ready. Open Logs or Check setup in the menu, then retry")
 }
 
 func runningSummary(value string) bool {
@@ -361,23 +379,28 @@ func (a app) checkConnectionOwner(ctx context.Context) error {
 }
 
 func (a app) healthy(ctx context.Context) bool {
+	return a.controlStatus(ctx, "/health") == http.StatusOK
+}
+
+// controlStatus asks the running receiver and returns its HTTP status, or 0.
+func (a app) controlStatus(ctx context.Context, path string) int {
 	token, err := privatefs.ReadFile(filepath.Join(a.settings.StateDir, "control.token"))
 	if err != nil {
-		return false
+		return 0
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+a.settings.ControlAddress+"/health", nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+a.settings.ControlAddress+path, nil)
 	if err != nil {
-		return false
+		return 0
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	local := http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer local.CloseIdleConnections()
 	response, err := local.Do(req)
 	if err != nil {
-		return false
+		return 0
 	}
 	defer response.Body.Close()
-	return response.StatusCode == http.StatusOK
+	return response.StatusCode
 }
 
 func command(ctx context.Context, in io.Reader, executable string, args ...string) ([]byte, error) {

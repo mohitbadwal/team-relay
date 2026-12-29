@@ -201,7 +201,7 @@ func PolicyInstructions(policy Policy) string {
 		builder.WriteString("\n- Do not invoke MCP tools.")
 	}
 	if len(policy.DeniedCommands) > 0 {
-		builder.WriteString("\n- Never run commands matching these locally denied prefixes: ")
+		builder.WriteString("\n- Never run commands matching these locally denied prefixes (* stands for anything), and do not delete files another way instead: ")
 		builder.WriteString(strings.Join(policy.DeniedCommands, ", "))
 	}
 	return builder.String()

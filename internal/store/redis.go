@@ -962,6 +962,57 @@ func (s *RedisStore) RevokeDevice(ctx context.Context, principal auth.Principal,
 	return RevocationResult{}, fmt.Errorf("revoke device after concurrent updates: %w", redis.TxFailedErr)
 }
 
+// SetPermissionProfile changes the calling device's own permission profile. The
+// device already chose it at enrollment; no one, not even an administrator, can
+// change it for another device.
+func (s *RedisStore) SetPermissionProfile(ctx context.Context, principal auth.Principal, profile string) (Device, error) {
+	if principal.TokenKind != auth.TokenDevice || !validID(principal.DeviceID, "dev_") {
+		return Device{}, ErrForbidden
+	}
+	if !validPermissionProfile(profile) {
+		return Device{}, ErrInvalid
+	}
+	key := deviceKey(principal.OrganizationID, principal.DeviceID)
+	for attempt := 0; attempt < 5; attempt++ {
+		var device Device
+		err := s.rdb.Watch(ctx, func(tx *redis.Tx) error {
+			var err error
+			if device, err = readJSON[Device](ctx, tx, key); err != nil {
+				return err
+			}
+			if device.Status != StatusActive || device.MemberID != principal.MemberID {
+				return ErrUnauthorized
+			}
+			if device.PermissionProfile == profile {
+				return nil
+			}
+			auditJSON, _ := json.Marshal(AuditEvent{
+				ID: randomID("aud_"), OrganizationID: principal.OrganizationID,
+				ActorMemberID: principal.MemberID, ActorDeviceID: principal.DeviceID,
+				Action: "device.permission_profile_changed", TargetType: "device", TargetID: device.ID, OccurredAt: time.Now().UTC(),
+				Metadata: map[string]any{"from": device.PermissionProfile, "to": profile},
+			})
+			device.PermissionProfile = profile
+			deviceJSON, _ := json.Marshal(device)
+			_, err = tx.TxPipelined(ctx, func(pipe redis.Pipeliner) error {
+				pipe.Set(ctx, key, deviceJSON, 0)
+				pipe.LPush(ctx, auditKey(principal.OrganizationID), auditJSON)
+				pipe.LTrim(ctx, auditKey(principal.OrganizationID), 0, maximumAuditEvents-1)
+				return nil
+			})
+			return err
+		}, key)
+		if errors.Is(err, redis.TxFailedErr) {
+			continue
+		}
+		if err != nil {
+			return Device{}, err
+		}
+		return device, nil
+	}
+	return Device{}, fmt.Errorf("change permission profile after concurrent updates: %w", redis.TxFailedErr)
+}
+
 func agentIDsFromDevices(devices []Device) []string {
 	unique := make(map[string]struct{}, len(devices))
 	for _, device := range devices {

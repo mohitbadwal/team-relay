@@ -74,6 +74,12 @@ teammate's computer.
   terminally cancelled instead of being released for execution.
 - Runtime executable paths, flags, models, credentials, MCPs, and permission
   profiles are recipient-owned and never accepted from a remote request.
+- A device can change its own permission profile with its device credential
+  (`PUT /v1/me/permission-profile`), as it chose the first one at enrollment. The
+  relay records the change in the audit log and still refuses a heartbeat that
+  claims another profile. No one, including an administrator, can change it for
+  another device. The local command refuses while a teammate's request runs, and a
+  change invalidates every standing grant.
 - Requests this device ran, answered, declined, missed or sent are kept in
   `activity.json` in the private receiver state directory: the other person,
   title, answer, request details and, for its own runs, the session ID; never the

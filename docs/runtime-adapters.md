@@ -51,6 +51,13 @@ enforcement, and the locally installed runner is part of the recipient's
 trusted computing base.
 
 `guarded_write` enables normal tools, editing, and network access. Claude Code
+runs in its `auto` permission mode, with the blocked commands denied by pattern:
+`rm`, `rmdir`, `unlink`, `shred`, `git rm`, `xargs rm`, `find … -delete`,
+`find … -exec rm`, `git reset --hard`, `git clean`, forced pushes, `sudo` and
+similar. The agent is also told not to delete files another way. Claude's
+patterns do not see inside scripts or other programs, so this lowers the risk of
+a deletion but does not rule it out. For other runtimes the list is an
+instruction only. Claude Code
 may also load the recipient-approved frozen MCP set; the Team Relay requester
 MCP is excluded so an approved task cannot recursively ask another teammate.
 Current Codex recipient runs require `inherit_mcps: false`, ignore
