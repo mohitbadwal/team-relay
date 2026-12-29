@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,7 @@ type fakeRelayClient struct {
 	inspectCalls  int
 	markedClaim   string
 	inboxErr      error
+	heartbeatErr  func() error
 	stream        func(context.Context, func(client.Event) error) error
 	getRequest    func(string) (*protocol.Request, error)
 	decide        func(string, protocol.DecisionPayload) (*protocol.MutationResponse, error)
@@ -59,6 +61,11 @@ func (f *fakeRelayClient) Heartbeat(_ context.Context, _ protocol.AgentHeartbeat
 	select {
 	case f.heartbeat <- struct{}{}:
 	default:
+	}
+	if f.heartbeatErr != nil {
+		if err := f.heartbeatErr(); err != nil {
+			return nil, err
+		}
 	}
 	card := f.heartbeatCard
 	if card.AgentID == "" {
@@ -1013,6 +1020,72 @@ func TestReceiverStateLockRejectsSecondDaemon(t *testing.T) {
 	}
 	secondCancel()
 	if err := <-secondRestarted; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestReceiverWaitsForAnUnreachableRelay(t *testing.T) {
+	t.Parallel()
+	policy, _ := relayruntime.DefaultPolicy(relayruntime.PolicyReadOnly)
+	controller, err := NewController(&fakeAdapter{policy: policy}, mustSessionStore(t), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := NewPendingStore(filepath.Join(t.TempDir(), "state", "pending.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reachable atomic.Bool
+	tried, streaming := make(chan struct{}, 8), make(chan struct{})
+	relay := &fakeRelayClient{heartbeatErr: func() error {
+		if reachable.Load() {
+			return nil
+		}
+		tried <- struct{}{}
+		return errors.New("no route to host")
+	}}
+	relay.stream = func(ctx context.Context, _ func(client.Event) error) error {
+		close(streaming)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	service, err := NewService(ServiceConfig{Client: relay, Controller: controller, Pending: pending, DisplayName: "Recipient", DeviceName: "Laptop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	notice := protocol.RequestNotice{RequestID: "req_kept", ConversationID: "conv_kept", Status: protocol.StatusAwaitingApproval, ExpiresAt: time.Now().Add(time.Hour)}
+	if err := pending.Upsert(notice); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- service.Run(ctx) }()
+	for range 2 { // It tried again instead of exiting after the first failure.
+		select {
+		case <-tried:
+		case err := <-done:
+			t.Fatalf("receiver exited while the relay was unreachable: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("receiver stopped trying")
+		}
+	}
+	if got := service.Pending(); len(got) != 1 {
+		t.Fatalf("known requests while unreachable = %+v", got)
+	}
+	if err := service.AllowOnce(ctx, notice.RequestID); err == nil {
+		t.Fatal("a request was allowed before the approval identity was known")
+	}
+	reachable.Store(true)
+	select {
+	case <-streaming:
+	case err := <-done:
+		t.Fatalf("receiver exited: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("receiver did not connect once the relay answered")
+	}
+	cancel()
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
 }

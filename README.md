@@ -73,6 +73,11 @@ in, the pull request or issue if your agent knows it, and the app it was sent
 from. It never includes folder paths or session IDs. Ask your agent to leave the
 project details out when a question is not about that repository.
 
+If the relay cannot be reached, because it is down or your Mac changed networks,
+the connection keeps running and tries again by itself. The window says so and
+shows your team from last time, with everyone offline. Requests sent meanwhile
+fail with "nothing was sent" and are not queued.
+
 Seeing what you asked needs the relay to be updated too. With an older relay
 requests still work, without these details or your side of Activity.
 

@@ -3,6 +3,7 @@ package desktop
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mohitbadwal/team-relay/internal/client"
 	"github.com/mohitbadwal/team-relay/internal/lifecycle"
 	"github.com/mohitbadwal/team-relay/internal/protocol"
 )
@@ -46,6 +48,38 @@ func TestScreenInviteNeedsAPersonAndExactShape(t *testing.T) {
 		if _, err := screenInvite(strings.NewReader(input)); err == nil {
 			t.Fatalf("accepted %s", input)
 		}
+	}
+}
+
+type fakeDirectory struct {
+	list *protocol.AgentDirectoryResponse
+	err  error
+}
+
+func (f fakeDirectory) ListAgents(context.Context, client.AgentQuery) (*protocol.AgentDirectoryResponse, error) {
+	return f.list, f.err
+}
+
+func TestTeammatesStayListedWhileTheRelayIsAway(t *testing.T) {
+	ctx, path := context.Background(), filepath.Join(t.TempDir(), "state", "teammates.json")
+	away := errors.New("no route to host")
+	if _, err := listTeammates(ctx, fakeDirectory{err: away}, path); !errors.Is(err, away) {
+		t.Fatalf("without an earlier list, error = %v", err)
+	}
+	live := &protocol.AgentDirectoryResponse{Agents: []protocol.AgentCard{{AgentID: "agent_1", DisplayName: "Priya", Online: true}}}
+	got, err := listTeammates(ctx, fakeDirectory{list: live}, path)
+	if err != nil || got.Unreachable != "" || !got.Agents[0].Online || !live.Agents[0].Online {
+		t.Fatalf("live list = %+v, %v", got, err)
+	}
+	for _, err := range []error{away, &client.Error{StatusCode: 502}} {
+		got, listErr := listTeammates(ctx, fakeDirectory{err: err}, path)
+		if listErr != nil || got.Unreachable == "" || len(got.Agents) != 1 || got.Agents[0].DisplayName != "Priya" || got.Agents[0].Online {
+			t.Fatalf("list from last time after %v = %+v, %v", err, got, listErr)
+		}
+	}
+	// A device the relay refuses is not shown a team it may have left.
+	if _, err := listTeammates(ctx, fakeDirectory{err: &client.Error{StatusCode: 401}}, path); err == nil {
+		t.Fatal("a refused device was shown the list from last time")
 	}
 }
 

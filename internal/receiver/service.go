@@ -268,15 +268,11 @@ func (s *Service) Run(ctx context.Context) error {
 			ReturnedFiles:    s.artifacts != nil && s.controller.ConfiguredPolicy().AllowWrites,
 		},
 	}
-	card, err := s.client.Heartbeat(runCtx, s.heartbeat)
-	if err != nil {
-		return fmt.Errorf("publish initial heartbeat: %w", err)
+	if err := s.connect(runCtx); err != nil {
+		return err
 	}
-	if err := s.activateApprovalAuthority(card); err != nil {
-		return fmt.Errorf("initialize standing approval authority: %w", err)
-	}
-	if err := s.reconcile(runCtx); err != nil {
-		return fmt.Errorf("reconcile recipient inbox: %w", err)
+	if runCtx.Err() != nil {
+		return nil // Stopped before the relay answered.
 	}
 	backgroundWG.Add(2)
 	go func() {
@@ -306,6 +302,35 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-runCtx.Done():
 			timer.Stop()
 		case <-timer.C:
+		}
+	}
+	return nil
+}
+
+// connect waits for the relay's first answer. An unreachable relay is normal: the
+// Mac changed networks or the server is down. Exiting would only make launchd or
+// systemd restart the daemon every few seconds and take local control with it.
+// Nothing is approved or run before the approval identity and inbox are known.
+func (s *Service) connect(ctx context.Context) error {
+	var backoff reconnectBackoff
+	for ctx.Err() == nil {
+		card, err := s.client.Heartbeat(ctx, s.heartbeat)
+		if err == nil {
+			if err := s.activateApprovalAuthority(card); err != nil {
+				return fmt.Errorf("initialize standing approval authority: %w", err)
+			}
+			if err = s.reconcile(ctx); err == nil {
+				return nil
+			}
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		retryIn := backoff.next(false)
+		s.logger.Warn("relay is not available yet", "error", relayruntime.SafeSummary(err.Error()), "retry_in", retryIn)
+		select {
+		case <-ctx.Done():
+		case <-time.After(retryIn):
 		}
 	}
 	return nil

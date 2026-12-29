@@ -711,7 +711,8 @@ extension RelayApp {
                 if case .failure(let error) = result { self.model.set(\.problem, error.localizedDescription) }
                 self.model.set(\.people, self.model.people.map { Person(id: $0.id, name: $0.name, device: $0.device, online: false) }); return
             }
-            self.model.set(\.problem, nil); self.model.set(\.peopleLoaded, true)
+            let unreachable = (value as? [String: Any])?["unreachable"] as? String // Then this is the list from last time.
+            self.model.set(\.problem, unreachable.map { "Showing your team from last time. Team Relay keeps trying.\n\($0)" }); self.model.set(\.peopleLoaded, unreachable == nil)
             self.agents = (value as? [String: Any])?["agents"] as? [[String: Any]] ?? []
             self.model.set(\.people, self.agents.map {
                 Person(id: $0["agent_id"] as? String ?? "", name: $0["display_name"] as? String ?? "Teammate", device: $0["device_name"] as? String ?? "", online: $0["online"] as? Bool ?? false)

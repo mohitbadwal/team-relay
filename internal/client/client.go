@@ -28,6 +28,7 @@ const (
 	maxResponseBytes         = 6 << 20
 	defaultRequestTimeout    = 30 * time.Second
 	defaultSSEConnectTimeout = 30 * time.Second
+	defaultDialTimeout       = 10 * time.Second
 )
 
 type Error struct {
@@ -110,7 +111,11 @@ func New(rawURL, token string, httpClient *http.Client) (*Client, error) {
 	}
 	u.Path = strings.TrimSuffix(u.Path, "/")
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: defaultRequestTimeout}
+		// Give up on connecting well before the whole request times out, so an
+		// unreachable relay is told apart from one that may have the request.
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.DialContext = (&net.Dialer{Timeout: defaultDialTimeout, KeepAlive: 30 * time.Second}).DialContext
+		httpClient = &http.Client{Timeout: defaultRequestTimeout, Transport: transport}
 	} else {
 		copy := *httpClient
 		httpClient = &copy
@@ -388,6 +393,10 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, query url.
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		var network *net.OpError
+		if errors.As(err, &network) && network.Op == "dial" {
+			return fmt.Errorf("the Team Relay server cannot be reached, so nothing was sent: %w", err)
+		}
 		return fmt.Errorf("call relay: %w", err)
 	}
 	defer resp.Body.Close()

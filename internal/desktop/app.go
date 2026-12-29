@@ -135,7 +135,7 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		if err != nil {
 			return nil, err
 		}
-		return relay.ListAgents(ctx, client.AgentQuery{Limit: 50})
+		return listTeammates(ctx, relay, filepath.Join(a.settings.StateDir, "teammates.json"))
 	case "share-screen":
 		request, err := screenInvite(in)
 		if err != nil {
@@ -158,6 +158,38 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 	default:
 		return nil, errors.New("unknown desktop action")
 	}
+}
+
+type teammateList struct {
+	protocol.AgentDirectoryResponse
+	// Unreachable says why this is the list from last time, with nobody online.
+	Unreachable string `json:"unreachable,omitempty"`
+}
+
+// listTeammates remembers the last list, so the app still shows the team while
+// the relay is away. The copy is only for display: nothing is authorized by it.
+func listTeammates(ctx context.Context, relay interface {
+	ListAgents(context.Context, client.AgentQuery) (*protocol.AgentDirectoryResponse, error)
+}, path string) (teammateList, error) {
+	saved, _ := privatefs.ReadFile(path)
+	list, err := relay.ListAgents(ctx, client.AgentQuery{Limit: 50})
+	if err != nil {
+		var refused *client.Error
+		var last protocol.AgentDirectoryResponse
+		if errors.As(err, &refused) && refused.StatusCode < 500 || json.Unmarshal(saved, &last) != nil {
+			return teammateList{}, err // The relay answered no, or there is no list.
+		}
+		return teammateList{last, err.Error()}, nil
+	}
+	last := protocol.AgentDirectoryResponse{Agents: append([]protocol.AgentCard(nil), list.Agents...)}
+	for index := range last.Agents {
+		card := &last.Agents[index]
+		card.Online, card.Availability, card.LastSeen = false, protocol.AvailabilityOffline, time.Time{}
+	}
+	if payload, err := json.Marshal(last); err == nil && !bytes.Equal(payload, saved) {
+		_ = privatefs.AtomicWriteFile(path, payload, 0o600) // Only a convenience.
+	}
+	return teammateList{AgentDirectoryResponse: *list}, nil
 }
 
 func (a app) relay() (*client.Client, error) {

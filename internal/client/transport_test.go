@@ -3,9 +3,13 @@ package client
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/mohitbadwal/team-relay/internal/protocol"
 )
 
 func TestClientPrivateLANHTTPPolicy(t *testing.T) {
@@ -78,5 +82,34 @@ func TestLANClientUsesLiteralHostAndStillRejectsRedirects(t *testing.T) {
 	}
 	if calls != 1 {
 		t.Fatalf("LAN client followed a redirect (%d requests)", calls)
+	}
+}
+
+func TestUnreachableRelaySaysNothingWasSent(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := listener.Addr().String()
+	_ = listener.Close() // Nothing listens there now.
+	relay, err := New("http://"+address, "token", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relay.CreateRequest(context.Background(), protocol.CreateRequest{}); err == nil || !strings.Contains(err.Error(), "nothing was sent") {
+		t.Fatalf("unreachable relay error = %v", err)
+	}
+
+	// Once connected, the relay may have the request, so the error must not say that.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, _ := w.(http.Hijacker).Hijack()
+		_ = conn.Close()
+	}))
+	defer server.Close()
+	if relay, err = New(server.URL, "token", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := relay.CreateRequest(context.Background(), protocol.CreateRequest{}); err == nil || strings.Contains(err.Error(), "nothing was sent") {
+		t.Fatalf("dropped connection error = %v", err)
 	}
 }
