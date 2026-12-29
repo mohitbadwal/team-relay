@@ -14,8 +14,6 @@ func TestFindChatsGroupsOwnChatsByRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Folders in the system's temporary directory are left out, so use another.
-	t.Setenv("TMPDIR", filepath.Join(base, "temporary"))
-	t.Setenv("TMP", filepath.Join(base, "temporary"))
 	if isInside(base, "/tmp") || isInside(base, "/private/tmp") {
 		if base, err = os.MkdirTemp(".", "chats-test-"); err != nil {
 			t.Fatal(err)
@@ -23,6 +21,8 @@ func TestFindChatsGroupsOwnChatsByRepository(t *testing.T) {
 		base, _ = filepath.Abs(base)
 		t.Cleanup(func() { _ = os.RemoveAll(base) })
 	}
+	t.Setenv("TMPDIR", filepath.Join(base, "temporary"))
+	t.Setenv("TMP", filepath.Join(base, "temporary"))
 	shop, usual, tree := filepath.Join(base, "shop"), filepath.Join(base, "usual"), filepath.Join(base, "trees", "fix")
 	for _, folder := range []string{filepath.Join(shop, "api"), filepath.Join(shop, ".git", "worktrees", "fix"), usual, tree, filepath.Join(base, "temporary", "x")} {
 		if err := os.MkdirAll(folder, 0o755); err != nil {
