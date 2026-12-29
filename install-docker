@@ -16,10 +16,11 @@ dry_run=0
 bootstrap_mode=auto
 requested_bind=
 requested_domain=
+build=1
 
 usage() {
   cat <<'EOF'
-Usage: ./install-docker [--domain NAME] [--bind ADDRESS] [--no-bootstrap] [--dry-run]
+Usage: ./install-docker [--domain NAME] [--bind ADDRESS] [--no-build] [--no-bootstrap] [--dry-run]
 
 Build and start the shared Team Relay server and bundled Valkey service with
 Docker Compose. On first use, an interactive terminal can also bootstrap the
@@ -37,6 +38,8 @@ Options:
                   then local only. Saved as TEAM_RELAY_DOMAIN
   --bind ADDRESS  Persist 127.0.0.1 (local only, default) or 0.0.0.0 (all IPv4
                   interfaces) as TEAM_RELAY_BIND_ADDRESS in team-relay.conf
+  --no-build      Use the relay image that is already in Docker, for a server too
+                  small to build one (see the README)
   --no-bootstrap  Start the stack but do not bootstrap an administrator
   --dry-run       Show the installation plan without changing files or Docker
   -h, --help      Show this help
@@ -90,6 +93,10 @@ while [ "$#" -gt 0 ]; do
       validate_bind "$2"
       requested_bind=$2
       shift 2
+      ;;
+    --no-build)
+      build=0
+      shift
       ;;
     --no-bootstrap)
       bootstrap_mode=skip
@@ -303,8 +310,15 @@ cd "$script_dir"
 relay_compose() { docker compose "$@"; }
 relay_assert_docker_project_dir "$script_dir"
 
-printf 'Building the Team Relay container image...\n'
-docker compose build relay admin
+if [ "$build" -eq 1 ]; then
+  printf 'Building the Team Relay container image...\n'
+  docker compose build relay admin
+else
+  relay_image=${TEAM_RELAY_IMAGE:-$(env_value TEAM_RELAY_IMAGE)}
+  relay_image=${relay_image:-team-relay:local}
+  docker image inspect "$relay_image" >/dev/null 2>&1 || \
+    fail "--no-build needs the image $relay_image in Docker; the README shows how to send it here"
+fi
 
 if [ -e "$bootstrap_file" ]; then
   check_private_file "$bootstrap_file" "secrets/bootstrap-token"

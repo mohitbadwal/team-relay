@@ -213,7 +213,9 @@ compose down
 assert_rerun_state 0.0.0.0
 
 printf 'Checking that a plain rerun preserves the selected binding.\n'
-./install-docker </dev/null
+./install-docker --no-build </dev/null > "$test_dir/no-build"
+if grep -F 'Building' "$test_dir/no-build" >/dev/null; then fail "--no-build built an image"; fi
+if TEAM_RELAY_IMAGE=team-relay-missing:none ./install-docker --no-build </dev/null >/dev/null 2>&1; then fail "--no-build accepted a missing image"; fi
 assert_rerun_state 0.0.0.0
 
 printf 'Returning the existing installation to loopback-only binding.\n'
@@ -283,4 +285,14 @@ done
 ./team-relay server restart
 [ -z "$(compose --profile https ps --status running -q https)" ] || fail "HTTPS still runs without a domain"
 assert_rerun_state 127.0.0.1
+printf 'Inviting, listing and removing with the short commands.\n'
+./team-relay invite 'Short Command' > "$test_dir/short-invite"
+grep -Eq '^Invitation: tr_inv_[[:xdigit:]]{64}$' "$test_dir/short-invite" || fail "invite printed no invitation"
+./team-relay people > "$test_dir/people"
+short_id=$(sed -n 's/^\(inv_[^[:space:]]*\).*Short Command$/\1/p' "$test_dir/people")
+[ -n "$short_id" ] || fail "people did not list the invitation"
+./team-relay remove "$short_id"
+./team-relay people > "$test_dir/people"
+if grep -F 'Short Command' "$test_dir/people" >/dev/null; then fail "remove left the invitation open"; fi
+
 printf 'Docker installation passed: host readiness, HTTPS, editable config, lifecycle commands, private credentials, network boundaries, and persistent state.\n'

@@ -162,9 +162,8 @@ git clone https://github.com/mohitbadwal/team-relay.git && cd team-relay && ./in
 ```
 
 This installs the relay, Valkey and admin tooling, and guides administrator
-bootstrap. Create invitations following the [admin guide](docs/admin.md), then
-send each teammate the relay address and their invitation privately.
-**Do not send teammates server-start commands or administrator credentials.**
+bootstrap. **Do not send teammates server-start commands or administrator
+credentials.** They only need an invitation.
 
 For a server on the internet, let a DNS name lead to it, open ports 80 and 443,
 and add the name. Teammates then use `https://relay.example.com`:
@@ -179,6 +178,54 @@ For a trusted LAN test, use `./install-docker --bind 0.0.0.0` and give teammates
 the host's actual private-IP address, such as `http://192.168.1.4:8080`.
 Never give them `0.0.0.0` as a destination. HTTP is unencrypted: tokens, prompts
 and files can be observed on the network. Use HTTPS for normal shared deployments.
+
+#### Everyday commands
+
+Run these on the server, in the `team-relay` folder:
+
+| To | Run |
+|---|---|
+| Invite someone | `./team-relay invite "Alice"` |
+| See people, computers and open invitations | `./team-relay people` |
+| Remove one of them | `./team-relay remove ID` |
+| Update the server | `git pull && ./install-docker` ([small server](#on-a-small-public-server)) |
+| See its state, or its log | `./team-relay server status`, `./team-relay server logs` |
+| Restart it | `./team-relay server restart` |
+
+`invite` prints the server address, the invitation and the steps, ready to send.
+Send it privately: whoever has it can join. It works once, within 24 hours. For
+another computer of the same person, use the ID that `people` shows:
+`./team-relay invite mem_...`. Removing a person removes all of their computers.
+
+From your own computer, put the command after `ssh`:
+`ssh my-server 'cd team-relay && ./team-relay invite "Alice"'`.
+
+#### On a small public server
+
+The smallest cloud machine is enough to run the relay (about 0.6 GB of memory),
+but too small to build it. So build it on your own computer and send it over.
+
+1. Create a Linux machine with Git and Docker, and open ports 80 and 443. On it,
+   run `git clone https://github.com/mohitbadwal/team-relay.git`.
+2. Point a DNS name at its public IP address with an A record. On Cloudflare,
+   choose **DNS only**.
+3. On your own computer, in this repository, build the relay and send it. Use
+   `linux/arm64` for an ARM machine:
+
+   ```bash
+   docker buildx build --platform linux/amd64 -t team-relay:local --output type=docker,dest=- . | gzip | ssh my-server 'gunzip | docker load'
+   ```
+
+4. Install it. The first time, it asks for your team name, your name and email:
+
+   ```bash
+   ssh -t my-server 'cd team-relay && git pull && ./install-docker --no-build --domain relay.example.com'
+   ```
+
+To update it, run steps 3 and 4 again; you can leave out `--domain`. On Google
+Cloud, `gcloud compute ssh my-server --command '...'` does the same as `ssh`.
+Without a static IP address, stopping and starting the machine changes the
+address, and the DNS record must follow.
 
 ### Without Docker
 
