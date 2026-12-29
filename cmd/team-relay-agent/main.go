@@ -250,6 +250,12 @@ func runDaemon(parent context.Context, opts options, config appconfig.Config, co
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	go func() {
+		// Without it, agents and the app ask the relay directly.
+		if err := relayClient.ServeRequester(ctx, opts.stateDir, service.ControlBusy); err != nil {
+			logger.Warn("local requester socket is unavailable", "error", err.Error())
+		}
+	}()
 	errorsChannel := make(chan error, 2)
 	go func() { errorsChannel <- service.Run(ctx) }()
 	go func() { errorsChannel <- control.Serve(ctx) }()

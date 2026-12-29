@@ -88,6 +88,16 @@ teammate's computer.
   or answers.
 - While a teammate's request runs, the local control API stays locked except for
   health and stopping a run, which can only end work.
+- This device's agents and app send through their own receiver, over a Unix
+  socket in its private state directory (`run/`, readable only by the OS user).
+  The socket forwards only what a sender needs: teammates, sending, status,
+  cancelling, returned files and personal messages. It cannot approve, reply,
+  or list grants, and it refuses to show teammates' messages while a teammate's
+  request runs. It is named after the enrollment, so a client never sends as
+  another identity on the same machine. It has no token of its own, because a
+  process that can open it could also read the device token file; it adds no
+  boundary between processes of the same user. If the receiver is not running,
+  clients ask the relay directly, as before.
 - Approval grants are private recipient-local state. The requester cannot ask
   for, select, or inspect them. `ask_always` authorizes only the current request
   and stores no grant. `conversation_30m` is bound to the conversation and its

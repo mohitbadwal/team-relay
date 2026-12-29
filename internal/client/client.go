@@ -393,8 +393,7 @@ func (c *Client) doJSON(ctx context.Context, method, endpoint string, query url.
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		var network *net.OpError
-		if errors.As(err, &network) && network.Op == "dial" {
+		if notConnected(err) {
 			return fmt.Errorf("the Team Relay server cannot be reached, so nothing was sent: %w", err)
 		}
 		return fmt.Errorf("call relay: %w", err)

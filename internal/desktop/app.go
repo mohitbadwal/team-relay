@@ -201,7 +201,7 @@ func (a app) relay() (*client.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return client.New(cfg.Relay.URL, token, nil)
+	return client.NewRequester(cfg.Relay.URL, token, a.settings.StateDir)
 }
 
 var screenInvitePattern = regexp.MustCompile("^" + regexp.QuoteMeta(protocol.ScreenInvitePrefix) + "[0-9a-f]{16}:[0-9a-f]{64}$")

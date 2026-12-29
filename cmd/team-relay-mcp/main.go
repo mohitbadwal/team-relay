@@ -9,6 +9,7 @@ import (
 	"github.com/mohitbadwal/team-relay/internal/client"
 	"github.com/mohitbadwal/team-relay/internal/config"
 	"github.com/mohitbadwal/team-relay/internal/mcpserver"
+	"github.com/mohitbadwal/team-relay/internal/receiver"
 )
 
 const recipientRunMarker = "AGENT_RELAY_RECIPIENT_RUN"
@@ -31,7 +32,11 @@ func main() {
 	if err != nil {
 		fatalf("credential error: %v", err)
 	}
-	relay, err := client.New(cfg.Relay.URL, token, nil)
+	stateDir, err := receiver.DefaultStateDir()
+	if err != nil {
+		fatalf("state directory error: %v", err)
+	}
+	relay, err := client.NewRequester(cfg.Relay.URL, token, stateDir)
 	if err != nil {
 		fatalf("relay client error: %v", err)
 	}
