@@ -82,9 +82,14 @@ type ApprovalCandidate struct {
 //
 // Shell, network and MCP permissions are part of ApprovalAuthority instead of
 // this request scope because the wire protocol does not let a requester vary
-// them per request. Changing any of those effective permissions changes the
-// authority fingerprint and invalidates the entire grant.
+// them per request, except that a run which only reads has none of them.
+// Changing any of those effective permissions changes the authority fingerprint
+// and invalidates the entire grant.
 type ApprovalAccessScope struct {
+	// ReadsOnly marks a run that was made read-only below the recipient's own
+	// policy. A request that names no workspace runs with that whole policy, so
+	// such an approval must not cover it.
+	ReadsOnly          bool                       `json:"reads_only,omitempty"`
 	RequestedAccess    []protocol.RequestedAccess `json:"requested_access,omitempty"`
 	MaxAttachmentCount int                        `json:"max_attachment_count,omitempty"`
 	MaxAttachmentBytes int64                      `json:"max_attachment_bytes,omitempty"`
@@ -664,6 +669,7 @@ func normalizeApprovalAccessScope(scope ApprovalAccessScope) (ApprovalAccessScop
 	}
 
 	normalized := ApprovalAccessScope{
+		ReadsOnly:          scope.ReadsOnly,
 		RequestedAccess:    append([]protocol.RequestedAccess(nil), scope.RequestedAccess...),
 		MaxAttachmentCount: scope.MaxAttachmentCount,
 		MaxAttachmentBytes: scope.MaxAttachmentBytes,
@@ -692,7 +698,7 @@ func normalizeApprovalAccessScope(scope ApprovalAccessScope) (ApprovalAccessScop
 func approvalScopeCovers(ceiling, requested ApprovalAccessScope) bool {
 	ceiling, ceilingErr := normalizeApprovalAccessScope(ceiling)
 	requested, requestedErr := normalizeApprovalAccessScope(requested)
-	if ceilingErr != nil || requestedErr != nil ||
+	if ceilingErr != nil || requestedErr != nil || ceiling.ReadsOnly && !requested.ReadsOnly ||
 		requested.MaxAttachmentCount > ceiling.MaxAttachmentCount ||
 		requested.MaxAttachmentBytes > ceiling.MaxAttachmentBytes {
 		return false
@@ -718,7 +724,7 @@ func approvalPermissionRank(mode protocol.PermissionMode) int {
 }
 
 func sameApprovalAccessScope(left, right ApprovalAccessScope) bool {
-	if left.MaxAttachmentCount != right.MaxAttachmentCount || left.MaxAttachmentBytes != right.MaxAttachmentBytes || len(left.RequestedAccess) != len(right.RequestedAccess) {
+	if left.ReadsOnly != right.ReadsOnly || left.MaxAttachmentCount != right.MaxAttachmentCount || left.MaxAttachmentBytes != right.MaxAttachmentBytes || len(left.RequestedAccess) != len(right.RequestedAccess) {
 		return false
 	}
 	for index := range left.RequestedAccess {

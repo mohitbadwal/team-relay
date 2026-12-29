@@ -84,10 +84,16 @@ configurations; they are not an operating-system sandbox against a malicious
 wrapper owned by the same workstation user. Codex supplies its native
 workspace-write sandbox. Claude Code uses provider tool controls and denied
 command patterns, so its filesystem, network, destructive-command, and nested
-relay restrictions are best-effort. The receiver currently refuses to transmit
-an Allow Once decision for any request containing a read-only workspace when
-the local profile permits writes, for Claude Code, Codex, and external runners
-alike. Mixed per-workspace access is therefore not supported in this preview.
+relay restrictions are best-effort.
+
+A runtime has one policy for a whole run. When every workspace a request names
+is `read_only`, the receiver runs all of it under the `read_only` profile above,
+even where the local profile permits writes: no edits, shell, network, or MCPs.
+It refuses to transmit an Allow Once decision when the runtime cannot enforce
+that, as with Codex, and when a request names one workspace to read and another
+to write. Mixed per-workspace access is therefore not supported in this preview.
+A read-only Claude Code run may continue the conversation's session, but a later
+run that can write starts a new one.
 
 `custom` starts with capabilities disabled and accepts recipient-owned
 `allow_writes`, `allow_shell`, `allow_mcps`, `network`, and `denied_commands`

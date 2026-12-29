@@ -473,8 +473,10 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         let details = label(RequestDetails(notice["context"]).full, size: 12, secondary: true)
         details.maximumNumberOfLines = 6; details.isHidden = details.stringValue.isEmpty
         let attachments = notice["attachments"] as? [Any] ?? []
+        let modes = (notice["requested_access"] as? [[String: Any]] ?? []).map { $0["mode"] as? String }
+        let rules = !modes.isEmpty && modes.allSatisfy { $0 == "read_only" } ? "Read-only: no changes, no commands" : "Your local tool rules still apply"
         let body = stack([label(forPerson ? "\(name) sent this to you" : "\(name) is asking your agent", size: 17, weight: .semibold), label(title, weight: .medium), preview, details,
-            label("\(attachments.count) file(s) · Your local tool rules still apply", size: 11, secondary: true), row([inspect, reply]), scope, session, row([deny, allow])])
+            label("\(attachments.count) file(s) · \(rules)", size: 11, secondary: true), row([inspect, reply]), scope, session, row([deny, allow])])
         mount(body, in: panel, inset: 18)
         placeBelowIcon(panel)
         popup = panel; panel.orderFrontRegardless()

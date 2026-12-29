@@ -345,8 +345,13 @@ func (a *Adapter) commandArgs(request relayruntime.RunRequest, policy relayrunti
 		args = append(args, "--add-dir", path)
 	}
 	var session *relayruntime.SessionRef
-	if relayruntime.CompatibleSession(request.Session, RuntimeID, policy, a.workDir) {
-		session = request.Session
+	// A run with fewer permissions may continue a session of the recipient's own
+	// policy. It leaves the session marked with those fewer permissions, so what
+	// was approved only for reading never reaches a later run that can write.
+	if relayruntime.CompatibleSession(request.Session, RuntimeID, policy, a.workDir) || relayruntime.CompatibleSession(request.Session, RuntimeID, a.policy, a.workDir) {
+		continued := *request.Session
+		continued.PolicyFingerprint = relayruntime.PolicyFingerprint(policy)
+		session = &continued
 		args = append(args, "--resume", session.OpaqueID)
 		if session.Fork {
 			args = append(args, "--fork-session")

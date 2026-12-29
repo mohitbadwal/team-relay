@@ -100,7 +100,9 @@ teammate's computer.
 - Every standing grant is capped by the request that created it. A later request
   may use only previously approved workspace aliases (or a subset), with the
   same or weaker mode for each, and no more attachments or total decoded
-  attachment bytes than the approved ceiling. A grant created without an
+  attachment bytes than the approved ceiling. A request whose workspaces are all
+  read-only runs without writes, shell, network, or MCPs, and a grant created
+  from one never covers a request that would run with more. A grant created without an
   attachment cannot match a request with one. Attachment names and contents may
   differ within that ceiling, so recipients should choose standing approval only
   when that future-file trust is intended. Any broader request requires another

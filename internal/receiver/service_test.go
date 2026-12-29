@@ -1333,41 +1333,194 @@ func TestAttachmentCannotBeApprovedWithoutLocalMaterializer(t *testing.T) {
 	}
 }
 
-func TestReadOnlyWorkspaceGrantIsRejectedBeforeDecisionWhenLocalPolicyAllowsWrites(t *testing.T) {
+func TestReadOnlyAccessThatCannotBeEnforcedIsRejectedBeforeDecision(t *testing.T) {
 	policy, _ := relayruntime.DefaultPolicy(relayruntime.PolicyGuardedWrite)
-	relay := &fakeRelayClient{heartbeat: make(chan struct{}, 1), submitted: make(chan protocol.ResultPayload, 1)}
-	controller, err := NewController(&fakeAdapter{policy: policy}, mustSessionStore(t), 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pending, err := NewPendingStore(filepath.Join(t.TempDir(), "state", "pending.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	notice := protocol.RequestNotice{
-		RequestID: "req_mixed_access", ConversationID: "conv_mixed_access", Status: protocol.StatusAwaitingApproval,
-		RequestedAccess: []protocol.RequestedAccess{{WorkspaceAlias: "repo", Mode: protocol.PermissionReadOnly}},
-	}
-	if err := pending.Upsert(notice); err != nil {
-		t.Fatal(err)
-	}
-	service, err := NewService(ServiceConfig{
-		Client: relay, Controller: controller, Pending: pending,
-		DisplayName: "Recipient", DeviceName: "Laptop", Workspaces: map[string]string{"repo": t.TempDir()},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	readOnly := protocol.RequestedAccess{WorkspaceAlias: "repo", Mode: protocol.PermissionReadOnly}
+	withoutShellControl, _ := (&fakeAdapter{}).Probe(context.Background())
+	withoutShellControl.Policy.ShellControl = relayruntime.EnforcementUnsupported // As Codex reports.
+	for _, test := range []struct {
+		name    string
+		adapter *fakeAdapter
+		access  []protocol.RequestedAccess
+	}{
+		{"runtime cannot run read-only", &fakeAdapter{policy: policy, capabilities: &withoutShellControl}, []protocol.RequestedAccess{readOnly}},
+		{"one workspace to read, one to write", &fakeAdapter{policy: policy}, []protocol.RequestedAccess{readOnly, {WorkspaceAlias: "notes", Mode: protocol.PermissionGuardedWrite}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			relay := &fakeRelayClient{heartbeat: make(chan struct{}, 1), submitted: make(chan protocol.ResultPayload, 1)}
+			controller, err := NewController(test.adapter, mustSessionStore(t), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := controller.Probe(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			pending, err := NewPendingStore(filepath.Join(t.TempDir(), "state", "pending.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			notice := protocol.RequestNotice{RequestID: "req_access", ConversationID: "conv_access", Status: protocol.StatusAwaitingApproval, RequestedAccess: test.access}
+			if err := pending.Upsert(notice); err != nil {
+				t.Fatal(err)
+			}
+			service, err := NewService(ServiceConfig{
+				Client: relay, Controller: controller, Pending: pending,
+				DisplayName: "Recipient", DeviceName: "Laptop", Workspaces: map[string]string{"repo": t.TempDir(), "notes": t.TempDir()},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
 
-	err = service.AllowOnce(context.Background(), notice.RequestID)
-	if err == nil || !strings.Contains(err.Error(), "cannot enforce") {
-		t.Fatalf("mixed workspace policy was accepted: %v", err)
+			err = service.AllowOnce(context.Background(), notice.RequestID)
+			if err == nil || !strings.Contains(err.Error(), "cannot enforce") {
+				t.Fatalf("unenforceable access was accepted: %v", err)
+			}
+			relay.mu.Lock()
+			decisions := relay.decideCalls
+			relay.mu.Unlock()
+			if decisions != 0 {
+				t.Fatal("relay decision was recorded before unenforceable access was rejected")
+			}
+		})
 	}
-	relay.mu.Lock()
-	decisions := relay.decideCalls
-	relay.mu.Unlock()
-	if decisions != 0 {
-		t.Fatal("relay decision was recorded before mixed workspace policy was rejected")
+}
+
+func TestReadOnlyRequestMakesItsWholeRunReadOnly(t *testing.T) {
+	guarded, _ := relayruntime.DefaultPolicy(relayruntime.PolicyGuardedWrite)
+	for _, test := range []struct {
+		name     string
+		access   []protocol.RequestedAccess
+		readOnly bool
+	}{
+		{"read-only", []protocol.RequestedAccess{{WorkspaceAlias: "repo", Mode: protocol.PermissionReadOnly}}, true},
+		{"guarded", []protocol.RequestedAccess{{WorkspaceAlias: "repo", Mode: protocol.PermissionGuardedWrite}}, false},
+		{"no workspace", nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ran := make(chan relayruntime.RunRequest, 1)
+			adapter := &fakeAdapter{policy: guarded, result: relayruntime.RunResult{FinalText: "Done"}, onRequest: func(request relayruntime.RunRequest) { ran <- request }}
+			controller, err := NewController(adapter, mustSessionStore(t), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			state := filepath.Join(t.TempDir(), "state")
+			pending, err := NewPendingStore(filepath.Join(state, "pending.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			artifacts, err := artifact.NewManager(filepath.Join(t.TempDir(), "artifacts"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = artifacts.Close() })
+			relay := &fakeRelayClient{heartbeat: make(chan struct{}, 2), submitted: make(chan protocol.ResultPayload, 1), payload: protocol.ExecutionPayload{
+				RequestID: "req_1", ConversationID: "conv_1", RequesterMemberID: "member_a", RequesterDisplayName: "Alice", Title: "Which branch?", Prompt: "Which branch are you on?", RequestedAccess: test.access,
+			}}
+			service, err := NewService(ServiceConfig{
+				Client: relay, Controller: controller, Pending: pending, Artifacts: artifacts,
+				DisplayName: "Recipient", DeviceName: "Laptop", AcceptingRequests: true, Workspaces: map[string]string{"repo": t.TempDir()},
+				Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), HeartbeatInterval: time.Hour,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan error, 1)
+			go func() { done <- service.Run(ctx) }()
+			t.Cleanup(func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Errorf("stop receiver service: %v", err)
+				}
+			})
+			select {
+			case <-relay.heartbeat:
+			case <-time.After(2 * time.Second):
+				t.Fatal("service did not start")
+			}
+			if err := service.handleEvent(peerRequestEvent(t, executionNotice(relay.payload, protocol.StatusAwaitingApproval))); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.AllowOnce(context.Background(), "req_1"); err != nil {
+				t.Fatal(err)
+			}
+			if result := awaitResult(t, relay); result.State != protocol.StatusCompleted {
+				t.Fatalf("unexpected result: %#v", result)
+			}
+			request := <-ran
+			effective, err := relayruntime.EffectivePolicy(guarded, request.RequestedPolicy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := relayruntime.PolicyGuardedWrite
+			if test.readOnly {
+				want = relayruntime.PolicyReadOnly
+			}
+			if effective.Mode != want || effective.AllowWrites == test.readOnly || effective.AllowShell == test.readOnly || effective.AllowMCPs == test.readOnly || (request.ReturnDirectory == "") != test.readOnly {
+				t.Fatalf("policy = %#v, return directory = %q", effective, request.ReturnDirectory)
+			}
+			for _, workspace := range request.Workspaces {
+				if (workspace.Mode == relayruntime.WorkspaceReadOnly) != test.readOnly {
+					t.Fatalf("workspace = %#v", workspace)
+				}
+			}
+			entries, err := ReadActivity(state)
+			if err != nil || len(entries) != 1 || entries[0].Policy != string(want) {
+				t.Fatalf("activity = %#v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestStandingApprovalOfReadOnlyRequestNeverCoversOneThatMayWrite(t *testing.T) {
+	reads := []protocol.RequestedAccess{{WorkspaceAlias: "repo", Mode: protocol.PermissionReadOnly}}
+	writes := []protocol.RequestedAccess{{WorkspaceAlias: "repo", Mode: protocol.PermissionGuardedWrite}}
+	for _, test := range []struct {
+		name     string
+		mode     relayruntime.PolicyMode
+		approved []protocol.RequestedAccess
+		later    []protocol.RequestedAccess
+		covered  bool
+	}{
+		{"same read-only access", relayruntime.PolicyGuardedWrite, reads, reads, true},
+		{"no workspace, which may write", relayruntime.PolicyGuardedWrite, reads, nil, false},
+		{"write access", relayruntime.PolicyGuardedWrite, reads, writes, false},
+		{"less than the write access approved", relayruntime.PolicyGuardedWrite, writes, reads, true},
+		{"no workspace, where nothing may write", relayruntime.PolicyReadOnly, reads, nil, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			policy, _ := relayruntime.DefaultPolicy(test.mode)
+			controller, err := NewController(&fakeAdapter{policy: policy}, mustSessionStore(t), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := &Service{controller: controller}
+			notice := protocol.RequestNotice{RequestID: "req_1", ConversationID: "conv_1", RequesterMemberID: "member_a", RequesterDisplayName: "Alice", RequestedAccess: test.approved}
+			approved, err := service.approvalCandidate(notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "state", "grants.json")
+			store, err := NewApprovalStore(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			authority := ApprovalAuthority{Fingerprint: strings.Repeat("a", 64), RecipientAgentID: "agent_b"}
+			if _, err := store.Upsert(authority, ApprovalLevelTeammateAlways, approved); err != nil {
+				t.Fatal(err)
+			}
+			if store, err = NewApprovalStore(path); err != nil { // It has to survive a restart.
+				t.Fatal(err)
+			}
+			notice.RequestedAccess = test.later
+			later, err := service.approvalCandidate(notice)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, covered, err := store.Match(authority, later); err != nil || covered != test.covered {
+				t.Fatalf("covered = %v, %v; want %v", covered, err, test.covered)
+			}
+		})
 	}
 }
 
