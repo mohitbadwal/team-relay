@@ -54,16 +54,16 @@ COMMANDS
 }
 
 sign_with_certificate() {
-  created=
+  new=no
   if [ ! -f "$dir/password" ] || ! unlock || [ -z "$(identity)" ]; then
     create || return 1
-    created=1
+    new=yes
   fi
   certificate=$(identity)
   [ -n "$certificate" ] || return 1
   HOME="$dir" codesign --force --keychain "$keychain" --sign "$certificate" "$app" >/dev/null 2>&1 || return 1
   codesign --verify --strict "$app" >/dev/null 2>&1 || return 1
-  [ -n "$created" ] || return 0
+  [ "$new" = yes ] || return 0
   # What was allowed for an earlier ad-hoc build no longer counts, but System
   # Settings would still show it as on. Clear it, so that macOS asks once more.
   bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")
