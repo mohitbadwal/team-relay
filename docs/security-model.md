@@ -122,6 +122,12 @@ teammate's computer.
   runtime, workspace, write, shell, MCP, network, tool, environment, or any
   other recipient-owned policy. Each matched request still follows the normal
   validation and execution lifecycle.
+- When a request ends, the requester MCP messages only the local session that sent
+  it, through Claude Code's inbox socket or `codex queue`. The message holds the
+  request ID, the requester's own title and a fixed sentence for the outcome. It
+  never holds the answer or other text from the teammate or relay, because Codex
+  treats a queued message as typed by its user. The agent reads the answer with
+  `get_request_status`, as untrusted content. The relay never learns the session.
 - `requires_person` lets a requester narrow approval, never widen it: the
   receiver skips every standing grant for that request. The relay refuses it for
   a receiver that does not advertise `person-reply`, because an older receiver
