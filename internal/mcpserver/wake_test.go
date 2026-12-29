@@ -304,6 +304,9 @@ func TestWakesOnlyInteractiveClaudeCode(t *testing.T) {
 			t.Errorf("%s: must keep checking for its answer", name)
 		}
 	}
+	if set("t3-code", socket, "secret") == nil {
+		t.Error("a T3 Code chat stays open and can be woken")
+	}
 	wake := set("cli", socket, "secret")
 	if wake == nil {
 		t.Fatal("an interactive session can be woken")
