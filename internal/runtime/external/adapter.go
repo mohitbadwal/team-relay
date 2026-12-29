@@ -263,7 +263,7 @@ func (a *Adapter) Run(ctx context.Context, request relayruntime.RunRequest, sink
 		return nil
 	})
 	if err != nil {
-		return relayruntime.RunResult{}, fmt.Errorf("external runtime %s: %w", a.id, err)
+		return relayruntime.RunResult{}, fmt.Errorf("external runtime %s: %w", a.id, relayruntime.ExplainTimeLimit(runCtx, a.timeout, err))
 	}
 	if runnerErr != "" {
 		return relayruntime.RunResult{}, fmt.Errorf("external runtime %s reported an error: %s", a.id, relayruntime.SafeSummary(runnerErr))

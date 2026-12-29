@@ -36,7 +36,7 @@ func BuildController(config appconfig.Config, sessionFile string) (*Controller, 
 	}
 	timeout := time.Duration(config.Receiver.RuntimeSecs) * time.Second
 	if timeout <= 0 {
-		timeout = 15 * time.Minute
+		timeout = appconfig.DefaultRuntimeSecs * time.Second
 	}
 
 	var adapter relayruntime.Adapter

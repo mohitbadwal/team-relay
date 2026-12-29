@@ -280,7 +280,7 @@ func (a *Adapter) Run(ctx context.Context, request relayruntime.RunRequest, sink
 		return nil
 	})
 	if err != nil {
-		return relayruntime.RunResult{}, fmt.Errorf("Claude Code: %w", err)
+		return relayruntime.RunResult{}, fmt.Errorf("Claude Code: %w", relayruntime.ExplainTimeLimit(runCtx, a.timeout, err))
 	}
 	if providerError {
 		return relayruntime.RunResult{}, fmt.Errorf("Claude Code reported an error")

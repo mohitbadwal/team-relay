@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,6 +23,30 @@ type CommandSpec struct {
 	// Environment contains trusted, adapter-owned values added after host
 	// environment sanitization. Relay authority variables remain forbidden.
 	Environment map[string]string
+}
+
+// ExplainTimeLimit replaces the technical error of a run that hit its limit.
+// The requester reads it, and has to know that the work may be partly done.
+func ExplainTimeLimit(ctx context.Context, limit time.Duration, err error) error {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return err
+	}
+	return fmt.Errorf("stopped at the time limit of %s for one request. What it did before that stays, so check before asking again", spokenDuration(limit))
+}
+
+func spokenDuration(value time.Duration) string {
+	for _, unit := range []struct {
+		size time.Duration
+		name string
+	}{{time.Hour, "hour"}, {time.Minute, "minute"}} {
+		if value >= unit.size && value%unit.size == 0 {
+			if value == unit.size {
+				return "1 " + unit.name
+			}
+			return fmt.Sprintf("%d %ss", value/unit.size, unit.name)
+		}
+	}
+	return fmt.Sprintf("%g seconds", value.Seconds())
 }
 
 // ExecuteJSONLines starts a fixed local executable without invoking a shell.

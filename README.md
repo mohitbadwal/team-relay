@@ -287,6 +287,10 @@ Revoking a grant writes a durable tombstone, so crash recovery cannot silently
 recreate it. Revocation stops future matches; it does not retract an
 `allow_once` decision already durably prepared for one specific request.
 
+One request may run for two hours. Then its agent is stopped, so that a stuck one
+does not block the others. To change this, set `runtime_seconds` under `receiver`
+in `config.yaml` and restart the connection.
+
 ## Answer from the session that did the work
 
 By default a request runs in a fresh session, which does not know what you did
