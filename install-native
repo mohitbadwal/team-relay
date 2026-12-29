@@ -16,8 +16,8 @@ usage() {
   cat <<'EOF'
 Usage: ./install-native [--prefix DIRECTORY] [--admin] [--headless] [--no-open] [--dry-run]
 
-Install the teammate client. On macOS, open Team Relay's setup window and
-menu-bar app. MCP registration and requester/recipient skills are automatic
+Install the teammate client. On macOS, open the Team Relay app to join
+your team. MCP registration and requester/recipient skills are automatic
 when you connect your selected agent. The server is installed only with --admin.
 Creates ./team-relay.conf for service management while keeping any existing
 service settings, receiver enrollment config.yaml, and credentials separate.
@@ -186,7 +186,7 @@ if [ "$goos" = darwin ] && [ "$headless" -eq 0 ]; then
   sh "$script_dir/scripts/build-macos-app.sh" "$prefix" "$relay_conf_file"
   if [ "$no_open" -eq 0 ]; then
     open "$prefix/Team Relay.app"
-    printf '\nContinue in the setup window. After connecting, use the Team Relay icon in the menu bar.\n'
+    printf '\nContinue in the Team Relay window. Later, open it from its icon in the menu bar or the Dock.\n'
   fi
   exit 0
 fi

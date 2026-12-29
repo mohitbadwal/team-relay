@@ -33,7 +33,7 @@ this GIF is still a design illustration, not a recording of the app.*
 Your client handles both directions: an MCP in your usual agent sends requests;
 the menu-bar app receives requests and lets you approve the work.
 
-### macOS: one setup window, then the menu bar
+### macOS: one window
 
 Source preview requirements: macOS 13+, Go 1.24+, Apple Command Line Tools,
 and a signed-in Claude Code or Codex installation.
@@ -42,19 +42,20 @@ and a signed-in Claude Code or Codex installation.
 git clone https://github.com/mohitbadwal/team-relay.git && cd team-relay && ./install-native
 ```
 
-The installer opens **Team Relay.app**. There are two short screens:
+The installer opens **Team Relay.app**. On one page:
 
-1. Paste the **relay address and invitation** your admin sent you. Your name
+1. Paste the **server address and invitation** your admin sent you. Your name
    is prefilled.
-2. Choose **Claude Code or Codex**, your usual **working folder**, and what an
-   allowed request may do: **Auto** or **Read-only**. Then click **Connect**.
+2. Choose **Claude Code or Codex**, the **folder** teammates can ask about, and
+   what an allowed request may do. Then click **Join team**.
 
-You still allow each request. On **Auto**, which is preselected, your agent then
-works on it without asking again: it can change files, run commands and use the
-network on your computer. `rm` and similar commands are blocked, but this is not
-a sandbox. On **Read-only** it can only look at files.
+You still allow each request. With **Can edit and run commands**, which is
+preselected, your agent then works on it without asking again: it can change
+files, run commands and use the network on your computer. `rm` and similar
+commands are blocked, but this is not a sandbox. With **Can only read**, it can
+only look at files.
 
-To change this later, open **Setup and repair…** from the menu bar icon. You need
+To change this later, open **Settings**, then **Agent**, in the window. You need
 no new invitation, but your team's relay has to be up to date. Without the app:
 
 ```bash
@@ -64,19 +65,19 @@ bin/team-relay app --service-config "$PWD/team-relay.conf" permission guarded_wr
 This restarts your connection and clears the approvals you saved.
 
 Model overrides and outbound file sharing are optional settings. Skills are
-**always included**—there is no separate skill-install prompt. Connect registers
+**always included**—there is no separate skill-install prompt. Joining registers
 the Team Relay MCP in the selected agent at user scope, installs the requester
 and recipient skills, checks the actual MCP tool handshake and receiving runtime,
 and starts the local connection. Credentials stay in private files, not process
 arguments or the agent's MCP configuration.
 
-If a later step fails, the app keeps the enrollment and offers **Finish setup**;
-you do not need another invitation. It preserves other MCPs, customized skills,
-and existing enrollment. A conflicting `team-relay` entry from a different
-installation is reported, never silently overwritten.
+If a later step fails, the app keeps the enrollment and offers **Finish or
+repair setup**; you do not need another invitation. It preserves other MCPs,
+customized skills, and existing enrollment. A conflicting `team-relay` entry
+from a different installation is reported, never silently overwritten.
 
 After setup, the Team Relay window shows your teammates, anything waiting for you,
-and what is being shared. **Activity** shows what you asked and what teammates
+and what is being shared. The list shows what you asked and what teammates
 asked you: what needs you, what is waiting or being worked on now, and earlier
 answers. While your agent works for a teammate, you see there what it says and
 which commands and files it uses; the teammate does not. You are notified when an
@@ -90,15 +91,19 @@ from. It never includes folder paths or session IDs. Ask your agent to leave the
 project details out when a question is not about that repository.
 
 Seeing what you asked needs the relay to be updated too. With an older relay
-requests still work, without these details or your side of Activity.
+requests still work, without these details or what you asked.
 
-Use the Team Relay icon in the menu bar for:
+Click the Team Relay icon in the menu bar to open the window at whatever is
+waiting for you. A new request arrives as a notification with a sound; clicking
+it opens that request, and nothing is allowed from the notification itself. In
+the window you can:
 
-- Start, stop or restart your connection.
-- Compact incoming-request approvals: allow once, allow this conversation for
-  30 minutes, always allow a teammate, or always allow your team.
-- Pending requests, saved-allowance revocation and teammate discovery.
-- The connection log, setup checks and integration repair.
+- Allow a request once, for this conversation for 30 minutes, always for that
+  teammate or always for your team. You can also decline it or reply yourself.
+- See where your agent works on it and what it may do, before and after you allow
+  it.
+- Open **Settings** (⌘,) for notifications, your agent and its access, saved
+  approvals, your connection, its log and the setup checks.
 
 Stopping the connection stops receiving work; it does not uninstall the outgoing
 MCP. Quitting the app leaves the connection running. Starting the native
@@ -110,8 +115,9 @@ The app is built at `bin/Team Relay.app`; reopen it from Finder. This is a
 tray release. Native Windows/Linux binaries and the advanced headless setup
 remain available; they do not yet have this UI. External adapters also use the
 advanced setup for now. Other runtime settings, including custom permissions,
-still use `config.yaml`; the app does not yet include a profile editor. After you
-edit `policy.mode` there, choose **Finish setup** so that the relay accepts it.
+still use `config.yaml`; the app does not yet include a profile editor. After
+you edit `policy.mode` there, choose **Finish or repair setup** in Settings so
+that the relay accepts it.
 
 ### Send a request from your agent
 
@@ -126,7 +132,7 @@ Then:
 > Ask for a short summary and relevant file paths.
 
 Your agent discovers the exact teammate and sends the request through the MCP.
-Their menu-bar app asks for approval. The answer and any returned files come
+Their Team Relay app asks for approval. The answer and any returned files come
 back to **your agent chat**. No sender command or separate sender app is needed.
 
 The receiving runtime's tools remain governed by local policy. In particular,
@@ -302,11 +308,12 @@ earlier. With Claude Code you can approve it from one of your own sessions:
 bin/team-relay-agent approve REQUEST_ID ask_always SESSION_ID
 ```
 
-`/status` shows a session's ID; the menu-bar popup has the same choice. The run
-continues a copy (`--fork-session`), so your session is not changed, and later
-approved turns in that conversation continue the copy. The requester never sees
-or chooses the session. Everything in that session is available to the run, so
-do not attach one holding things this teammate should not learn.
+`/status` shows a session's ID; in the Mac app, choose **A copy of one of my
+chats** when you allow the request. The run continues a copy (`--fork-session`),
+so your session is not changed, and later approved turns in that conversation
+continue the copy. The requester never sees or chooses the session. Everything
+in that session is available to the run, so do not attach one holding things
+this teammate should not learn.
 
 ## Messages and handoffs
 
@@ -331,8 +338,8 @@ default.
 
 Update the relay before the clients: an older relay rejects these fields. The
 installer keeps existing skill files, so remove the installed
-`team-relay-requester` and `team-relay-recipient` skills and run Finish setup to
-get the new instructions.
+`team-relay-requester` and `team-relay-recipient` skills and run **Finish or
+repair setup** in Settings to get the new instructions.
 
 ### Hearing back
 
@@ -355,13 +362,13 @@ On macOS 14 or later, drag the Team Relay icon from the menu bar onto the window
 you want to show, and let go; drop it on the empty desktop to show your whole
 screen. You choose who sees it when more than one teammate is online. You can
 also drag one teammate's pointer from the Team Relay window. Press **Esc** to
-cancel. Or click **Share…** beside their name to choose a window or your
-**Entire screen**; use this for full-screen apps, which cannot be dropped on. They
-get a **Join** button, then see it live. A shared window can move, resize or sit
-behind others; only that window is shown. A blue outline marks what they see,
-with **Stop** beside it. Your pointer is in the picture; theirs is drawn on your
-screen with their name, and hides while another window covers that spot. They can
-point, not click or type.
+cancel. Or select their name and click **Choose a window or screen…**; use this
+for full-screen apps, which cannot be dropped on. They get a **Join** button,
+then see it live. A shared window can move, resize or sit behind others; only
+that window is shown. A blue outline marks what they see, with **Stop** beside
+it. Your pointer is in the picture; theirs is drawn on your screen with their
+name, and hides while another window covers that spot. They can point, not click
+or type.
 
 While watching, pinch or press **+** and **-** to zoom, scroll to move around and
 press **0** to see everything. **Follow** keeps their pointer in view. If you
