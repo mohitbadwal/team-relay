@@ -117,3 +117,17 @@ workspaces:
 		t.Fatal("changed a config that has no receiver profile")
 	}
 }
+
+func TestRuntimeLimitReplacesOnlyTheOneSetupWrote(t *testing.T) {
+	for written, want := range map[string]int{"": DefaultRuntimeSecs, "    runtime_seconds: 900\n": DefaultRuntimeSecs, "    runtime_seconds: 1200\n": 1200} {
+		path := filepath.Join(t.TempDir(), "state", "config.yaml")
+		writePrivateTestFile(t, path, []byte("version: 1\nrelay:\n    url: https://relay.example\nreceiver:\n    profile: work\n"+written+"profiles:\n    work:\n        runtime: codex\n"))
+		loaded, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.Receiver.RuntimeSecs != want {
+			t.Errorf("%q gives %d seconds, want %d", written, loaded.Receiver.RuntimeSecs, want)
+		}
+	}
+}

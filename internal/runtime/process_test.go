@@ -3,9 +3,11 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestExecuteJSONLinesAddsTrustedEnvironmentAfterSanitization(t *testing.T) {
@@ -45,7 +47,32 @@ func TestExecuteJSONLinesRejectsAuthorityEnvironmentOverride(t *testing.T) {
 	}
 }
 
+func TestTimeLimitIsExplained(t *testing.T) {
+	t.Setenv("RUNTIME_PROCESS_HELPER", "hang")
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	err := ExecuteJSONLines(ctx, CommandSpec{
+		Executable: os.Args[0], Args: []string{"-test.run=^TestRuntimeProcessHelper$", "--"},
+		EnvironmentAllowlist: []string{"RUNTIME_PROCESS_HELPER"},
+	}, func(json.RawMessage) error { return nil })
+	if err == nil {
+		t.Fatal("a run past its limit succeeded")
+	}
+	for limit, want := range map[time.Duration]string{2 * time.Hour: "2 hours", time.Hour: "1 hour ", 15 * time.Minute: "15 minutes", 90 * time.Second: "90 seconds"} {
+		if got := ExplainTimeLimit(ctx, limit, err).Error(); !strings.Contains(got, want) || strings.Contains(got, "deadline") {
+			t.Errorf("limit %s is explained as %q", limit, got)
+		}
+	}
+	// Any other failure, also one with a deadline of its own, keeps its reason.
+	if other := fmt.Errorf("probe: %w", context.DeadlineExceeded); ExplainTimeLimit(context.Background(), time.Hour, other) != other {
+		t.Error("an unrelated failure was called a time limit")
+	}
+}
+
 func TestRuntimeProcessHelper(t *testing.T) {
+	if os.Getenv("RUNTIME_PROCESS_HELPER") == "hang" {
+		time.Sleep(time.Minute)
+	}
 	if os.Getenv("RUNTIME_PROCESS_HELPER") != "1" {
 		return
 	}
