@@ -616,33 +616,40 @@ func (a *Adapter) handleItem(ctx context.Context, sink relayruntime.EventSink, e
 				return fmt.Errorf("Codex answer exceeds local size limit")
 			}
 			result.FinalText = item.Text
-			return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: relayruntime.EventProgress, Summary: "Codex produced response text"})
+			return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: relayruntime.EventProgress, Summary: "Codex produced response text", Detail: item.Text})
 		}
 	case "command_execution":
 		kind := relayruntime.EventToolStarted
-		summary := "Running a command"
+		summary, detail := "Running a command", "Run "+item.Command
 		if event.Type == "item.completed" {
 			kind = relayruntime.EventToolFinished
-			summary = "Command completed"
+			summary, detail = "Command completed", ""
 			if item.ExitCode != nil && *item.ExitCode != 0 {
 				summary = "Command failed"
 			}
 		}
-		return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: kind, Tool: "shell", Summary: summary})
+		return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: kind, Tool: "shell", Summary: summary, Detail: detail})
 	case "mcp_tool_call":
 		kind := relayruntime.EventToolStarted
-		summary := "Running MCP tool"
+		summary, detail := "Running MCP tool", strings.TrimSpace("Use "+item.Server+" "+item.Tool)
 		if event.Type == "item.completed" {
 			kind = relayruntime.EventToolFinished
-			summary = "MCP tool completed"
+			summary, detail = "MCP tool completed", ""
 		}
-		return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: kind, Tool: item.Name, Summary: summary})
+		return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: kind, Tool: item.Name, Summary: summary, Detail: detail})
 	case "file_change":
-		kind := relayruntime.EventToolStarted
-		if event.Type == "item.completed" {
-			kind = relayruntime.EventToolFinished
+		kind, detail := relayruntime.EventToolStarted, ""
+		if event.Type == "item.completed" { // Not every version reports the start.
+			kind, detail = relayruntime.EventToolFinished, "Edit files"
+			for index, change := range item.Changes {
+				if index == 0 {
+					detail = "Edit " + change.Path
+				} else {
+					detail += ", " + change.Path
+				}
+			}
 		}
-		return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: kind, Tool: "file_change", Summary: "Applying approved workspace changes"})
+		return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: kind, Tool: "file_change", Summary: "Applying approved workspace changes", Detail: detail})
 	case "reasoning":
 		return relayruntime.Emit(ctx, sink, relayruntime.Event{Type: relayruntime.EventProgress, Summary: "Codex is reasoning"})
 	}
@@ -668,5 +675,11 @@ type codexEvent struct {
 		Name     string `json:"name"`
 		Status   string `json:"status"`
 		ExitCode *int   `json:"exit_code"`
+		Command  string `json:"command"`
+		Server   string `json:"server"`
+		Tool     string `json:"tool"`
+		Changes  []struct {
+			Path string `json:"path"`
+		} `json:"changes"`
 	} `json:"item"`
 }

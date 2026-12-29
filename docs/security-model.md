@@ -83,8 +83,11 @@ teammate's computer.
 - Requests this device ran, answered, declined, missed or sent are kept in
   `activity.json` in the private receiver state directory: the other person,
   title, answer, request details and, for its own runs, the session ID; never the
-  prompt. It holds about 200 entries for 30 days, longer only while one is open or
-  unread. The relay does not receive it. Clearing an entry erases its text here,
+  prompt. While an agent works here, it also holds the last 30 steps: what the
+  agent said and the commands, files or addresses it used, each cut short and with
+  known credentials removed. They go when there is an answer and stay when the run
+  failed or was stopped. It holds about 200 entries for 30 days, longer only while
+  one is open or unread. The relay does not receive it. Clearing an entry erases its text here,
   not the relay's copy (kept up to seven days) or the other person's.
 - A request's `context` (project, branch, subject, app) is written by the
   requester's client and shown to the recipient. It is a claim, not proof, and

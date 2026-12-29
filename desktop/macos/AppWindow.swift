@@ -43,8 +43,10 @@ struct Activity: Identifiable, Equatable {
     let id: String, requester: String, title: String, status: String, byPerson: Bool, approval: String, folder: String, policy: String, runtime: String, session: String, answer: String, error: String
     let started: Date, finished: Date?
     var stamp: String { id + status }
+    let steps: [Step]
 
     init?(_ value: [String: Any]) {
+        steps = Step.list(value["steps"])
         func text(_ key: String) -> String { value[key] as? String ?? "" }
         // Go writes nanoseconds, which the formatter does not accept.
         func date(_ key: String) -> Date? { ISO8601DateFormatter().date(from: text(key).replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression)) }
@@ -379,6 +381,7 @@ struct ActivityRow: View {
                 if !answer.isEmpty { Text(open ? answer : start).lineLimit(open ? nil : 3).textSelection(.enabled)
                     // The second choice appears only when the whole answer does not fit.
                     .background { if !open { ViewThatFits(in: .vertical) { Text(start).hidden().onAppear { cut = start != answer }; Color.clear.onAppear { cut = true } } } }.padding(.top, 2) }
+                StepsView(steps: item.steps, live: item.working)
                 HStack {
                     if item.working { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                     if item.finished == nil {
