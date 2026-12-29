@@ -42,6 +42,8 @@ func platformValidatePrivateFileHandle(file *os.File) error {
 	return platformValidatePrivateRegularFile(file.Name(), info)
 }
 
+func platformOpenFile(path string) (*os.File, error) { return os.Open(path) }
+
 func platformReplaceFile(oldPath, newPath string) error {
 	return os.Rename(oldPath, newPath)
 }
