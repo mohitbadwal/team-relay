@@ -349,7 +349,9 @@ session that sent it, and the agent wakes up and reads the result. This needs no
 hook or setting, and works with an older relay.
 
 It works in an open Claude Code session in the terminal or T3 Code, and in Codex,
-on macOS and Linux. Everywhere else, including one-shot runs such as `claude -p`
+on macOS and Linux. T3 Code closes a chat that is idle for a few minutes, so there
+the agent leaves a small waiting command running in the background, for up to two
+hours. After that, the answer shows in the Team Relay app. Everywhere else, including one-shot runs such as `claude -p`
 and `codex exec`, the agent checks for the answer as before. Keep the session
 open: once it is closed there is nothing to wake, but the agent can still read the
 answer later.

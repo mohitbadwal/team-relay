@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -21,6 +22,7 @@ func main() {
 		fatalf("Team Relay MCP is disabled inside an approved teammate runtime")
 	}
 	configPath := flag.String("config", "", "path to Team Relay config.yaml")
+	waitFor := flag.String("wait", "", "wait until this request ends, say how, and exit")
 	flag.Parse()
 
 	cfg, err := config.Load(*configPath)
@@ -35,7 +37,23 @@ func main() {
 	if err != nil {
 		fatalf("relay client error: %v", err)
 	}
-	mcpServer, err := mcpserver.New(relay, mcpserver.Options{Attachments: mcpserver.AttachmentOptions{
+	if *waitFor != "" {
+		text, err := mcpserver.Wait(context.Background(), relay, *waitFor)
+		if err != nil {
+			fatalf("could not wait for the request: %v", err)
+		}
+		fmt.Println(text)
+		return
+	}
+	var waitCommand []string
+	if executable, err := os.Executable(); err == nil {
+		waitCommand = []string{executable}
+		if *configPath != "" {
+			waitCommand = append(waitCommand, "--config", *configPath)
+		}
+		waitCommand = append(waitCommand, "--wait")
+	}
+	mcpServer, err := mcpserver.New(relay, mcpserver.Options{WaitCommand: waitCommand, Attachments: mcpserver.AttachmentOptions{
 		OutboundEnabled: cfg.OutboundAttachments,
 		Workspaces:      cfg.Workspaces,
 	}})

@@ -65,7 +65,7 @@ func status(value protocol.RequestStatus) statusReply {
 func newWakeService(replies ...statusReply) (*Service, *statusRelay, chan string) {
 	relay := &statusRelay{replies: replies}
 	told := make(chan string, 10)
-	w := newWatcher(relay)
+	w := newWatcher(relay, nil)
 	w.interval = func(time.Duration) time.Duration { return 5 * time.Millisecond }
 	w.session = func(mcp.CallToolRequest) wakeFunc {
 		return func(_ context.Context, text string) error { told <- text; return nil }
@@ -219,6 +219,53 @@ func TestSessionThatCannotBeWokenIsNotPromisedAMessage(t *testing.T) {
 		t.Fatalf("notice = %q", sent.Notice)
 	}
 	assertQuiet(t, told)
+}
+
+func TestChatThatClosesWhenIdleGetsACommandToStayOpen(t *testing.T) {
+	service, _, told := newWakeService(status(protocol.StatusCompleted))
+	service.watcher.keepOpen = newWatcher(nil, []string{"/Applications/it's here/mcp", "--wait"}).keepOpen
+	service.watcher.grace = 100 * time.Millisecond
+
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+	if sent := ask(t, service); sent.Notice != willWakeNotice {
+		t.Fatalf("a terminal stays open: %q", sent.Notice)
+	}
+	waitTold(t, told)
+
+	t.Setenv("CLAUDE_CODE_ENTRYPOINT", "t3-code")
+	sent := ask(t, service)
+	if !strings.HasSuffix(sent.Notice, "\n"+`'/Applications/it'\''s here/mcp' '--wait' 'req_1'`) {
+		t.Fatalf("notice = %q", sent.Notice)
+	}
+	// The command told the chat, which read the answer: no second message.
+	if _, err := service.getStatus(context.Background(), mcp.CallToolRequest{}, RequestIDInput{RequestID: "req_1"}); err != nil {
+		t.Fatal(err)
+	}
+	assertQuiet(t, told)
+	// The agent never ran the command, but the chat is still open.
+	ask(t, service)
+	waitTold(t, told)
+}
+
+func TestWaitEndsWithTheRequest(t *testing.T) {
+	t.Parallel()
+
+	relay := &statusRelay{replies: []statusReply{status(protocol.StatusAwaitingApproval), {err: errors.New("network")}, status(protocol.StatusRunning), status(protocol.StatusRejected)}}
+	soon := func(time.Duration) time.Duration { return time.Millisecond }
+	if text, err := wait(context.Background(), relay, "req_1", time.Minute, soon); err != nil || !strings.Contains(text, "request (req_1) was rejected") {
+		t.Fatalf("wait = %q, %v", text, err)
+	}
+	relay.set(status(protocol.StatusRunning))
+	if text, err := wait(context.Background(), relay, "req_1", 5*time.Millisecond, soon); err != nil || !strings.Contains(text, "no answer yet") {
+		t.Fatalf("wait = %q, %v", text, err)
+	}
+	relay.set(statusReply{err: &client.Error{StatusCode: http.StatusNotFound}})
+	if _, err := wait(context.Background(), relay, "req_1", time.Minute, soon); err == nil {
+		t.Fatal("a refused request cannot be waited for")
+	}
+	if _, err := wait(context.Background(), relay, "../x", time.Minute, soon); err == nil {
+		t.Fatal("accepted an invalid ID")
+	}
 }
 
 func TestSentRequestKeepsItsPublishedShape(t *testing.T) {
