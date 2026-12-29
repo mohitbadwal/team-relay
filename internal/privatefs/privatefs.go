@@ -244,7 +244,7 @@ func ReadFile(path string) ([]byte, error) {
 	if err := validatePrivateRegularFile(abs, before); err != nil {
 		return nil, fmt.Errorf("file is not private: %w", err)
 	}
-	file, err := os.Open(abs)
+	file, err := platformOpenFile(abs)
 	if err != nil {
 		return nil, err
 	}

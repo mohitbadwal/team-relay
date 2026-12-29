@@ -3,9 +3,11 @@
 package privatefs
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/windows"
 )
@@ -94,6 +96,33 @@ func TestWindowsValidationRejectsAdditionalIdentityAndEnsureDoesNotRewriteDirect
 	}
 	if err := EnsureDirectory(directory); err == nil {
 		t.Fatal("EnsureDirectory silently rewrote a caller-owned permissive directory")
+	}
+}
+
+func TestWindowsReplaceWaitsForAReaderToClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "activity.json")
+	if err := AtomicWriteFile(path, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reader, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := path + ".next"
+	if err := WriteNewFile(next, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	from, _ := windows.UTF16PtrFromString(next)
+	to, _ := windows.UTF16PtrFromString(path)
+	if err := windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING); !errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+		t.Fatalf("Windows replaced an open file, so no wait is needed: %v", err)
+	}
+	time.AfterFunc(100*time.Millisecond, func() { _ = reader.Close() })
+	if err := ReplaceFile(next, path); err != nil {
+		t.Fatalf("replace did not wait for the reader: %v", err)
+	}
+	if got, err := ReadFile(path); err != nil || string(got) != "new" {
+		t.Fatalf("read %q, %v", got, err)
 	}
 }
 

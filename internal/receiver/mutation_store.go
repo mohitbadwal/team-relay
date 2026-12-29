@@ -61,7 +61,10 @@ type mutationRecord struct {
 	ApprovedNotice   *approvedNoticeBinding `json:"approved_notice,omitempty"`
 	ExecutionClaimID string                 `json:"execution_claim_id,omitempty"`
 	// Reply is the answer the recipient typed. When set, no runtime ever starts.
-	Reply     string                  `json:"reply,omitempty"`
+	Reply string `json:"reply,omitempty"`
+	// Stopped is set when this person stops the run. It is saved here so that a
+	// retry or a restart cannot start the runtime, or send its answer, anyway.
+	Stopped   bool                    `json:"stopped,omitempty"`
 	Phase     mutationPhase           `json:"phase"`
 	Result    *protocol.ResultPayload `json:"result,omitempty"`
 	UpdatedAt time.Time               `json:"updated_at"`

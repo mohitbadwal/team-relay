@@ -3,9 +3,11 @@ package receiver
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
+	"github.com/mohitbadwal/team-relay/internal/client"
 	"github.com/mohitbadwal/team-relay/internal/protocol"
 	relayruntime "github.com/mohitbadwal/team-relay/internal/runtime"
 )
@@ -51,7 +53,9 @@ func (s *Service) syncSent(ctx context.Context) error {
 		known[entry.RequestID] = entry.Version
 	}
 	var failures []error
+	listed := make(map[string]struct{}, len(outbox.Requests))
 	for _, request := range outbox.Requests {
+		listed[request.RequestID] = struct{}{}
 		// A screen-share invitation carries a key and is not a question.
 		if strings.HasPrefix(request.PromptPreview, protocol.ScreenInvitePrefix) {
 			continue
@@ -69,7 +73,38 @@ func (s *Service) syncSent(ctx context.Context) error {
 		}
 		s.recordActivity(request.RequestID, true, func(entry *ActivityEntry) { entry.sent(request) })
 	}
+	for _, entry := range entries {
+		if _, ok := listed[entry.RequestID]; ok || !entry.Sent || entry.FinishedAt != nil {
+			continue
+		}
+		// The relay lists only the newest requests, and forgets one after a week.
+		request, err := s.client.GetRequest(ctx, entry.RequestID)
+		if err != nil && !relayForgot(err) {
+			failures = append(failures, err)
+			continue
+		}
+		s.recordActivity(entry.RequestID, false, func(entry *ActivityEntry) {
+			if err == nil {
+				entry.sent(*request)
+				return
+			}
+			if entry.Status == protocol.StatusAwaitingApproval {
+				entry.finish(protocol.StatusExpired)
+			} else {
+				entry.finish(protocol.StatusFailed)
+				entry.Error = "The relay no longer has this request."
+			}
+			entry.Unread = true
+		})
+	}
 	return errors.Join(failures...)
+}
+
+// relayForgot reports that this device can no longer read a request: the relay
+// dropped it, or this device has enrolled again as somebody else.
+func relayForgot(err error) bool {
+	var relayErr *client.Error
+	return errors.As(err, &relayErr) && (relayErr.StatusCode == http.StatusNotFound || relayErr.StatusCode == http.StatusForbidden)
 }
 
 func (e *ActivityEntry) sent(request protocol.Request) {
@@ -95,23 +130,42 @@ func (s *Service) RemoveActivityEntries(ids []string) error { return s.activity.
 
 var errStopped = errors.New("Stopped before it finished.")
 
+var errNotRunning = errors.New("this request is not running")
+
 // Stop ends a run this person allowed and tells the requester. What the runtime
 // already did is not undone.
 func (s *Service) Stop(requestID string) error {
-	s.runMu.Lock()
-	defer s.runMu.Unlock()
+	s.runMu.RLock()
 	cancel := s.active[requestID]
-	if cancel == nil {
-		return errors.New("this request is not running")
+	s.runMu.RUnlock()
+	if _, ok := s.mutations.Get(requestID); !ok {
+		return errNotRunning
 	}
-	s.stopped[requestID] = struct{}{}
-	cancel()
+	run, err := s.mutations.Update(requestID, func(run *mutationRecord) error {
+		switch {
+		case run.Reply != "":
+			return errNotRunning
+		case run.Phase == mutationClaimPrepared, run.Phase == mutationRuntimeStarted && cancel != nil:
+			run.Stopped = true
+			return nil
+		}
+		return errNotRunning
+	})
+	if err != nil {
+		if cancel != nil && !errors.Is(err, errNotRunning) {
+			cancel() // It could not be saved, but the work must still end.
+		}
+		return err
+	}
+	// Before the runtime starts there is nothing to end, and the relay must
+	// still hear that the run began before it accepts that it was stopped.
+	if run.Phase == mutationRuntimeStarted {
+		cancel()
+	}
 	return nil
 }
 
 func (s *Service) wasStopped(requestID string) bool {
-	s.runMu.RLock()
-	defer s.runMu.RUnlock()
-	_, ok := s.stopped[requestID]
-	return ok
+	run, _ := s.mutations.Get(requestID)
+	return run.Stopped
 }

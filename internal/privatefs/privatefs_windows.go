@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -108,6 +109,26 @@ func platformValidatePrivateFileHandle(file *os.File) error {
 	return validatePrivateHandle(windows.Handle(file.Fd()))
 }
 
+// retryWhileInUse waits briefly for another reader or writer to close the file.
+// Unlike Unix, Windows refuses to replace a file while somebody has it open, and
+// reports either error for it.
+func retryWhileInUse(operation func() error) error {
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(5 * time.Millisecond) {
+		err := operation()
+		if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) && !errors.Is(err, windows.ERROR_ACCESS_DENIED) || time.Now().After(deadline) {
+			return err
+		}
+	}
+}
+
+func platformOpenFile(path string) (file *os.File, err error) {
+	err = retryWhileInUse(func() error {
+		file, err = os.Open(path)
+		return err
+	})
+	return file, err
+}
+
 func platformReplaceFile(oldPath, newPath string) error {
 	oldName, err := windows.UTF16PtrFromString(oldPath)
 	if err != nil {
@@ -117,7 +138,9 @@ func platformReplaceFile(oldPath, newPath string) error {
 	if err != nil {
 		return err
 	}
-	if err := windows.MoveFileEx(oldName, newName, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH); err != nil {
+	if err := retryWhileInUse(func() error {
+		return windows.MoveFileEx(oldName, newName, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	}); err != nil {
 		return &os.LinkError{Op: "rename", Old: oldPath, New: newPath, Err: err}
 	}
 	return nil
