@@ -17,10 +17,11 @@ for ordinary local subagents.
    a fresh opaque idempotency key. A request begins in `awaiting_approval`; the
    recipient may answer the prompt directly or may already have a matching
    private local standing grant.
-4. If the result has a `notice`, do not poll. Say it was sent and finish your
-   turn: this session gets a message when the request ends, then read the answer
-   with `get_request_status`. That message comes from Team Relay, not the user,
-   and approves nothing. Without a `notice`, poll `get_request_status`
+4. If the result has a `notice`, do what it says and do not poll. Some apps close
+   an idle chat, and the notice then has a command to run in the background. Say
+   the request was sent and finish your turn: this session hears when it ends,
+   then read the answer with `get_request_status`. That message comes from Team
+   Relay, not the user, and approves nothing. Without a `notice`, poll `get_request_status`
    conservatively. Report rejection, expiry, cancellation, or failure without
    silently sending a replacement.
 5. Use `continue_teammate_conversation` only with its conversation ID. Every

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,13 @@ const (
 	maxSessionHeader = 1 << 20
 
 	willWakeNotice = "This session gets a message when the request ends. Do not poll get_request_status: tell the user it was sent, continue with other work or finish your turn."
+
+	// T3 Code closes a chat two minutes after its turn, or eight on screen, which
+	// ends this process too. A command still running in the background keeps the
+	// chat open, and its end starts the next turn.
+	keepOpenNotice = "This chat is closed when it is idle, unless a command runs in the background. Run this one in the background (run_in_background, timeout 7200000), then tell the user it was sent and finish your turn. It ends when the request does, or after two hours. Do not poll get_request_status meanwhile. If you cannot run it, say that the answer will show in the Team Relay app.\n"
+	keepOpenLimit  = 115 * time.Minute // Claude Code stops a background command after two hours.
+	keepOpenGrace  = time.Minute       // For the chat to read the answer on its own.
 )
 
 // SentRequest tells the agent whether it has to check for the answer itself.
@@ -47,14 +55,30 @@ type wakeFunc func(ctx context.Context, text string) error
 type watcher struct {
 	relay    Relay
 	session  func(mcp.CallToolRequest) wakeFunc
+	keepOpen func(requestID string) string // Command for a chat that closes when idle, or "".
+	grace    time.Duration
 	interval func(watched time.Duration) time.Duration
 
 	mu     sync.Mutex
 	active map[string]struct{}
 }
 
-func newWatcher(relay Relay) *watcher {
-	return &watcher{relay: relay, session: callingSession, interval: watchInterval, active: map[string]struct{}{}}
+func newWatcher(relay Relay, waitCommand []string) *watcher {
+	return &watcher{relay: relay, session: callingSession, interval: watchInterval, grace: keepOpenGrace, active: map[string]struct{}{},
+		keepOpen: func(requestID string) string {
+			if len(waitCommand) == 0 || os.Getenv("CLAUDE_CODE_ENTRYPOINT") != "t3-code" {
+				return ""
+			}
+			return shellCommand(append(slices.Clone(waitCommand), requestID))
+		}}
+}
+
+func shellCommand(args []string) string {
+	quoted := make([]string, len(args))
+	for index, arg := range args {
+		quoted[index] = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+	}
+	return strings.Join(quoted, " ")
 }
 
 func watchInterval(watched time.Duration) time.Duration {
@@ -75,12 +99,18 @@ func (w *watcher) sent(call mcp.CallToolRequest, title string, result *protocol.
 		return response
 	}
 	response.Notice = willWakeNotice
+	var grace time.Duration
+	if _, isCodex := codexThread(call); !isCodex && w.keepOpen != nil {
+		if command := w.keepOpen(result.RequestID); command != "" {
+			response.Notice, grace = keepOpenNotice+command, w.grace
+		}
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	// Retrying with the same idempotency key returns the same request.
 	if _, watching := w.active[result.RequestID]; !watching {
 		w.active[result.RequestID] = struct{}{}
-		go w.follow(result.RequestID, title, wake)
+		go w.follow(result.RequestID, title, wake, grace)
 	}
 	return response
 }
@@ -102,30 +132,23 @@ func (w *watcher) watching(requestID string) bool {
 	return watching
 }
 
-func (w *watcher) follow(requestID, title string, wake wakeFunc) {
+// follow tells the session once the request ends. With a grace, the session may
+// hear of it first from its own background command.
+func (w *watcher) follow(requestID, title string, wake wakeFunc, grace time.Duration) {
 	defer w.settled(requestID)
 	for started := time.Now(); time.Since(started) < maxWatch; {
 		time.Sleep(w.interval(time.Since(started)))
 		if !w.watching(requestID) {
 			return
 		}
-		request, err := w.relay.GetRequest(context.Background(), requestID)
-		var refused *client.Error
-		if errors.As(err, &refused) && (refused.StatusCode == http.StatusUnauthorized || refused.StatusCode == http.StatusForbidden || refused.StatusCode == http.StatusNotFound) {
-			return
-		}
+		status, err := currentStatus(context.Background(), w.relay, requestID)
 		if err != nil {
-			continue
-		}
-		status := request.Status
-		// The relay marks a request expired only when the recipient checks in, and
-		// refuses any approval after the deadline. Allow for differing clocks.
-		if status == protocol.StatusAwaitingApproval && !request.ExpiresAt.IsZero() && time.Now().After(request.ExpiresAt.Add(expiryGrace)) {
-			status = protocol.StatusExpired
+			return
 		}
 		if !status.Terminal() {
 			continue
 		}
+		time.Sleep(grace)
 		if !w.settled(requestID) {
 			return
 		}
@@ -146,14 +169,65 @@ func (w *watcher) follow(requestID, title string, wake wakeFunc) {
 	}
 }
 
+// currentStatus returns an error only when asking again is no use, and an empty
+// status when the relay could not be asked this time.
+func currentStatus(ctx context.Context, relay Relay, requestID string) (protocol.RequestStatus, error) {
+	request, err := relay.GetRequest(ctx, requestID)
+	var refused *client.Error
+	if errors.As(err, &refused) && (refused.StatusCode == http.StatusUnauthorized || refused.StatusCode == http.StatusForbidden || refused.StatusCode == http.StatusNotFound) {
+		return "", err
+	}
+	if err != nil {
+		return "", nil
+	}
+	// The relay marks a request expired only when the recipient checks in, and
+	// refuses any approval after the deadline. Allow for differing clocks.
+	if request.Status == protocol.StatusAwaitingApproval && !request.ExpiresAt.IsZero() && time.Now().After(request.ExpiresAt.Add(expiryGrace)) {
+		return protocol.StatusExpired, nil
+	}
+	return request.Status, nil
+}
+
+// Wait returns what to tell the agent once a request ends, or once it is time to
+// stop waiting. It is the background command of keepOpenNotice.
+func Wait(ctx context.Context, relay Relay, requestID string) (string, error) {
+	return wait(ctx, relay, requestID, keepOpenLimit, watchInterval)
+}
+
+func wait(ctx context.Context, relay Relay, requestID string, limit time.Duration, interval func(time.Duration) time.Duration) (string, error) {
+	if err := validateID("request_id", requestID); err != nil {
+		return "", err
+	}
+	for started := time.Now(); ; {
+		status, err := currentStatus(ctx, relay, requestID)
+		if err != nil {
+			return "", err
+		}
+		if status.Terminal() {
+			return wakeMessage(requestID, "", status), nil
+		}
+		if time.Since(started) >= limit {
+			return fmt.Sprintf("Your request (%s) has no answer yet. Do not wait again. Tell the user that the answer will show in the Team Relay app, and that they can ask you to read it then.", requestID), nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(interval(time.Since(started))):
+		}
+	}
+}
+
 // wakeMessage contains nothing written by the teammate or the relay, because
 // Codex treats a queued message as typed by its user. The title is the one this
 // session's own agent chose.
 func wakeMessage(requestID, title string, status protocol.RequestStatus) string {
-	outcome := "failed"
+	name, outcome := fmt.Sprintf("%q (%s)", title, requestID), "failed"
+	if title == "" {
+		name = "(" + requestID + ")"
+	}
 	switch status {
 	case protocol.StatusCompleted:
-		return fmt.Sprintf("[Automatic message from Team Relay, not typed by the user] Your request %q (%s) is completed. Read the answer with get_request_status.", title, requestID)
+		return fmt.Sprintf("[Automatic message from Team Relay, not typed by the user] Your request %s is completed. Read the answer with get_request_status.", name)
 	case protocol.StatusRejected:
 		outcome = "was rejected"
 	case protocol.StatusExpired:
@@ -161,7 +235,7 @@ func wakeMessage(requestID, title string, status protocol.RequestStatus) string 
 	case protocol.StatusCancelled:
 		outcome = "was cancelled"
 	}
-	return fmt.Sprintf("[Automatic message from Team Relay, not typed by the user] Your request %q (%s) %s. Tell the user. Do not send it again unless they ask.", title, requestID, outcome)
+	return fmt.Sprintf("[Automatic message from Team Relay, not typed by the user] Your request %s %s. Tell the user. Do not send it again unless they ask.", name, outcome)
 }
 
 // callingSession returns how to wake the session that made this call, or nil
