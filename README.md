@@ -162,9 +162,8 @@ git clone https://github.com/mohitbadwal/team-relay.git && cd team-relay && ./in
 ```
 
 This installs the relay, Valkey and admin tooling, and guides administrator
-bootstrap. Create invitations following the [admin guide](docs/admin.md), then
-send each teammate the relay address and their invitation privately.
-**Do not send teammates server-start commands or administrator credentials.**
+bootstrap. **Do not send teammates server-start commands or administrator
+credentials.** They only need an invitation.
 
 For a server on the internet, let a DNS name lead to it, open ports 80 and 443,
 and add the name. Teammates then use `https://relay.example.com`:
@@ -179,6 +178,27 @@ For a trusted LAN test, use `./install-docker --bind 0.0.0.0` and give teammates
 the host's actual private-IP address, such as `http://192.168.1.4:8080`.
 Never give them `0.0.0.0` as a destination. HTTP is unencrypted: tokens, prompts
 and files can be observed on the network. Use HTTPS for normal shared deployments.
+
+#### Everyday commands
+
+Run these on the server, in the `team-relay` folder:
+
+| To | Run |
+|---|---|
+| Invite someone | `./team-relay invite "Alice"` |
+| See people, computers and open invitations | `./team-relay people` |
+| Remove one of them | `./team-relay remove ID` |
+| Update the server | `git pull && ./install-docker` |
+| See its state, or its log | `./team-relay server status`, `./team-relay server logs` |
+| Restart it | `./team-relay server restart` |
+
+`invite` prints the server address, the invitation and the steps, ready to send.
+Send it privately: whoever has it can join. It works once, within 24 hours. For
+another computer of the same person, use the ID that `people` shows:
+`./team-relay invite mem_...`. Removing a person removes all of their computers.
+
+From your own computer, put the command after `ssh`:
+`ssh my-server 'cd team-relay && ./team-relay invite "Alice"'`.
 
 ### Without Docker
 

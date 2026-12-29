@@ -227,6 +227,11 @@ case "$verb" in
       "port relay 8080") printf "%s\n" "$MOCK_PUBLISHED_ADDRESS" ;;
       "up -d state relay"|"up -d state"|"up -d --no-deps --force-recreate relay"|"ps --all"|"logs --tail 100 relay"|"logs --tail 100 --follow relay") : ;;
       "up -d --no-deps https"|"--profile https stop https"|"--profile https stop https relay state"|"logs --tail 100 relay https") : ;;
+      "--progress quiet run --rm --no-deps -T --volume $MOCK_CHECKOUT_DIR/secrets:/run/team-relay-admin:ro admin "*" --server http://relay:8080 --token-file /run/team-relay-admin/admin-token"*)
+        case "$*" in
+          *"invite create"*) printf "Invite: inv_1 (expires soon)\nInvite token (shown once): tr_inv_mock\n" ;;
+          *"invite list"*) printf "inv_1\tpending\tsoon\tAlice\ninv_2\tused\tsoon\tBob\n" ;;
+        esac ;;
       "--profile https ps -q https") printf "%s" "$MOCK_HTTPS_CONTAINER" ;;
       *) printf "Unrecognized mocked Compose command: %s\n" "$*" >&2; exit 96 ;;
     esac
@@ -342,6 +347,34 @@ assert_contains "$MOCK_DOCKER_LOG" '<stop> <https>' 'start left HTTPS running wi
 MOCK_HTTPS_CONTAINER=''
 run_helper relay_config_set TEAM_RELAY_BIND_ADDRESS 0.0.0.0
 MOCK_PUBLISHED_ADDRESS=0.0.0.0:9001
+pass
+
+# Everyday administration needs no Docker command.
+expect_failure 'no administrator yet' sh "$operator" people
+mkdir -p "$fixture/secrets"
+printf 'mock\n' > "$fixture/secrets/admin-token"
+expect_failure 'say who' sh "$operator" invite
+expect_failure 'say who' sh "$operator" invite --name
+expect_failure 'people shows' sh "$operator" remove
+expect_failure 'people shows' sh "$operator" remove Alice
+expect_failure 'top-level command' sh "$operator" server invite
+: > "$MOCK_DOCKER_LOG"
+sh "$operator" invite "Alice O'Neil" > "$test_dir/invite-output"
+assert_contains "$MOCK_DOCKER_LOG" "<invite> <create> <--server> <http://relay:8080> <--token-file> </run/team-relay-admin/admin-token> <--name> <Alice O'Neil>" 'the name of an invitation was split'
+assert_contains "$test_dir/invite-output" 'Invitation: tr_inv_mock' 'invite did not show the invitation'
+assert_contains "$test_dir/invite-output" 'http://IP-OF-THIS-SERVER:9001' 'invite gave a wrong address'
+sh "$operator" invite mem_1 > "$test_dir/invite-output"
+assert_contains "$MOCK_DOCKER_LOG" '<--member> <mem_1>' 'another computer was invited as a new person'
+sh "$operator" people > "$test_dir/people-output"
+assert_contains "$test_dir/people-output" 'inv_1' 'people left out an open invitation'
+if grep -F inv_2 "$test_dir/people-output" >/dev/null; then fail 'people showed a used invitation'; fi
+for target in 'member mem_1' 'device dev_1' 'invite inv_1'; do
+  sh "$operator" remove "${target#* }"
+  assert_contains "$MOCK_DOCKER_LOG" "<${target% *}> <revoke> <--server> <http://relay:8080> <--token-file> </run/team-relay-admin/admin-token> <${target#* }>" 'remove revoked the wrong thing'
+done
+run_helper relay_config_set TEAM_RELAY_SERVER_MODE native
+expect_failure 'needs the Docker server' sh "$operator" people
+run_helper relay_config_set TEAM_RELAY_SERVER_MODE docker
 pass
 
 # Existing containers with this project name must belong to this installation.

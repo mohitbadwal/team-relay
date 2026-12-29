@@ -283,4 +283,14 @@ done
 ./team-relay server restart
 [ -z "$(compose --profile https ps --status running -q https)" ] || fail "HTTPS still runs without a domain"
 assert_rerun_state 127.0.0.1
+printf 'Inviting, listing and removing with the short commands.\n'
+./team-relay invite 'Short Command' > "$test_dir/short-invite"
+grep -Eq '^Invitation: tr_inv_[[:xdigit:]]{64}$' "$test_dir/short-invite" || fail "invite printed no invitation"
+./team-relay people > "$test_dir/people"
+short_id=$(sed -n 's/^\(inv_[^[:space:]]*\).*Short Command$/\1/p' "$test_dir/people")
+[ -n "$short_id" ] || fail "people did not list the invitation"
+./team-relay remove "$short_id"
+./team-relay people > "$test_dir/people"
+if grep -F 'Short Command' "$test_dir/people" >/dev/null; then fail "remove left the invitation open"; fi
+
 printf 'Docker installation passed: host readiness, HTTPS, editable config, lifecycle commands, private credentials, network boundaries, and persistent state.\n'
