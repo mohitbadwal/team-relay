@@ -3,8 +3,7 @@ import ScreenCaptureKit
 import SwiftUI
 import UserNotifications
 
-// The main window: people you can show a window to, what is being shared or
-// watched now, and anything waiting for an answer.
+// The one window: requests and people on the left, what is open on the right.
 
 struct Person: Identifiable, Equatable {
     let id: String, name: String, device: String, online: Bool
@@ -19,10 +18,23 @@ struct Person: Identifiable, Equatable {
 }
 struct Sharing: Equatable { var name: String, what: String, joined = false, viaRelay = false }
 struct Watching: Equatable { var name: String, minimized: Bool, viaRelay: Bool }
-struct Incoming: Identifiable, Equatable { let id: String, name: String, title: String, isScreen: Bool, forPerson: Bool; var about = "" }
+struct Incoming: Identifiable, Equatable {
+    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String
+    private let details: [[String]]
+    var facts: [(String, String)] { details.map { ($0[0], $0[1]) } }
+    init(_ notice: [String: Any]) {
+        id = notice["request_id"] as? String ?? ""; name = notice["requester_display_name"] as? String ?? "A teammate"; title = notice["title"] as? String ?? "Request for your agent"
+        preview = notice["prompt_preview"] as? String ?? ""; forPerson = notice["requires_person"] as? Bool ?? false; isScreen = forPerson && ScreenInvite(preview) != nil
+        let modes = (notice["requested_access"] as? [[String: Any]] ?? []).map { $0["mode"] as? String }
+        readsOnly = !modes.isEmpty && modes.allSatisfy { $0 == "read_only" }
+        let context = RequestDetails(notice["context"]); about = context.short; details = context.facts
+    }
+}
+// The whole request, which the notice only previews.
+struct Proposal: Equatable { let prompt: String, files: [String], access: [String] }
 struct Connecting: Equatable { let id: String, name: String }
-struct Notice: Equatable { let title: String, detail: String }
-enum Tab: String, CaseIterable { case people = "People", activity = "Activity" }
+struct Notice: Equatable { let title: String, detail: String; var link: URL? }
+enum Place: Hashable { case request(String), person(String), settings }
 // What a request is about, as its sender's app reported it.
 struct RequestDetails {
     let project: String, branch: String, about: String, app: String
@@ -35,26 +47,25 @@ struct RequestDetails {
         if let i = parts.lastIndex(where: { ["pull", "issues"].contains($0) }), i + 1 < parts.count, let number = Int(parts[i + 1].prefix { $0.isNumber }) { about = (parts[i] == "pull" ? "PR #" : "Issue #") + "\(number)" } else { about = text("about") }
     }
     var short: String { [(project as NSString).lastPathComponent, about].filter { !$0.isEmpty }.joined(separator: ", ") }
-    var full: String { [("Project", project), ("Branch", branch), ("About", about), ("Sent from", app)].filter { !$0.1.isEmpty }.map { "\($0.0): \($0.1)" }.joined(separator: "\n") }
+    var facts: [[String]] { [["Project", project], ["Branch", branch], ["About", about], ["Sent from", app]].filter { !$0[1].isEmpty } }
 }
+// Go writes nanoseconds, which the formatter does not accept.
+func goDate(_ text: String) -> Date? { ISO8601DateFormatter().date(from: text.replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression)) }
 struct Activity: Identifiable, Equatable {
     let sent: Bool, unread: Bool, forPerson: Bool, about: String
     // The requester here is the person on the other side: who asked, or who was asked.
     let id: String, requester: String, title: String, status: String, byPerson: Bool, approval: String, folder: String, policy: String, runtime: String, session: String, answer: String, error: String
     let started: Date, finished: Date?
-    var stamp: String { id + status }
 
     init?(_ value: [String: Any]) {
         func text(_ key: String) -> String { value[key] as? String ?? "" }
-        // Go writes nanoseconds, which the formatter does not accept.
-        func date(_ key: String) -> Date? { ISO8601DateFormatter().date(from: text(key).replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression)) }
-        guard let started = date("started_at"), !text("request_id").isEmpty else { return nil }
+        guard let started = goDate(text("started_at")), !text("request_id").isEmpty else { return nil }
         id = text("request_id"); title = text("title"); status = text("status")
         sent = value["sent"] as? Bool ?? false
         let other = text(sent ? "recipient" : "requester"); requester = other.isEmpty ? "A teammate" : other
         unread = value["unread"] as? Bool ?? false; forPerson = value["requires_person"] as? Bool ?? false; about = RequestDetails(value["context"]).short
         byPerson = value["answered_by_person"] as? Bool ?? false; approval = text("approval"); runtime = text("runtime"); session = text("session_id"); folder = text("work_dir"); policy = text("policy")
-        answer = text("answer"); error = text("error"); self.started = started; finished = date("finished_at")
+        answer = text("answer"); error = text("error"); self.started = started; finished = goDate(text("finished_at"))
     }
     var working: Bool { finished == nil && !(sent && status == "awaiting_approval") }
     var headline: String {
@@ -68,6 +79,16 @@ struct Activity: Identifiable, Equatable {
         default: return "\(requester)’s agent is working on it"
         }
     }
+    // The same for a request to this Mac, short enough for the list.
+    var outcome: String {
+        switch status {
+        case "rejected": return "You declined"
+        case "expired": return "It expired"
+        case "cancelled": return "Stopped"
+        case "failed": return "Your agent didn’t finish"
+        default: return byPerson ? "You replied to \(requester)" : "Your agent answered \(requester)"
+        }
+    }
     var summary: String {
         if sent { return headline + "." }
         if status == "rejected" { return "You declined it." }
@@ -75,13 +96,12 @@ struct Activity: Identifiable, Equatable {
         let agent = ["claude-code": "Claude Code", "codex": "Codex"][runtime] ?? "Your agent"
         if byPerson { return "You replied yourself." }
         let allowed = approval == "ask_always" ? "You allowed it once. " : "Your saved approval allowed it. "
-        let place = (folder.isEmpty ? "" : " in " + (folder as NSString).lastPathComponent) + (policy == "read_only" ? ", read-only" : "")
-        guard let finished = finished else { return allowed + "\(agent) is working on it\(place)." }
-        if status == "cancelled" { return allowed + "It was cancelled before \(agent) finished\(place)." }
-        if status == "failed" { return allowed + "\(agent) did not finish\(place)." }
+        guard let finished = finished else { return allowed + "\(agent) is working on it." }
+        if status == "cancelled" { return allowed + "It was cancelled before \(agent) finished." }
+        if status == "failed" { return allowed + "\(agent) did not finish." }
         let seconds = max(1, Int(finished.timeIntervalSince(started).rounded()))
         let time = seconds < 60 ? "\(seconds) second\(seconds == 1 ? "" : "s")" : "\(seconds / 60) minute\(seconds / 60 == 1 ? "" : "s")"
-        return allowed + "\(agent) ran for \(time)\(place)."
+        return allowed + "\(agent) ran for \(time)."
     }
 }
 struct Choice: Identifiable {
@@ -106,11 +126,18 @@ final class AppModel: ObservableObject {
     @Published var choices: [Choice]?
     @Published var aiming: Person? // Their pointer is being dragged to a window now.
     @Published var notice: Notice?   // Something ended; stays until dismissed.
-    @Published var tab = Tab.people
+    @Published var place: Place? { didSet { if place != oldValue { app.opened() } } }
+    @Published var settingsTab = SettingsTab.general
+    @Published var agent = AgentInfo()
+    @Published var runtimes: [String] = [] // Agents installed on this Mac.
+    @Published var settingUp = false
+    @Published var startProblem: String?
+    @Published var grants: [Grant]? // Nil while they cannot be read.
+    @Published var report: Notice? // The log or the setup check.
+    @Published var notificationsOff = false
+    @Published var proposals: [String: Proposal] = [:]
+    @Published var decided: [String: Incoming] = [:] // Until the receiver lists them.
     @Published var activity: [Activity] = []
-    @Published var seenActivity = UserDefaults.standard.string(forKey: "seenActivity") ?? ""
-    var onScreen = Set<String>() // Rows scrolled into view.
-    var unseen: Bool { activity.contains { $0.unread } || activity.first { !$0.sent }.map { $0.stamp != seenActivity } ?? false }
     unowned let app: RelayApp
     init(app: RelayApp) { self.app = app }
     var canForget: Bool { running && !busy } // The receiver keeps the list, and locks while an agent runs.
@@ -133,137 +160,398 @@ struct PointerShape: Shape {
 struct MainView: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !model.loaded { ProgressView("Checking your connection…").controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else if !model.enrolled { join }
-            else if let person = model.choosing { ChooseView(model: model, person: person) }
+        Group {
+            if let problem = model.startProblem {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Team Relay could not read its settings").font(.title2.weight(.semibold))
+                    Text(problem).foregroundStyle(.secondary).textSelection(.enabled)
+                    Button("Try again") { model.app.start(atLogin: false) }.buttonStyle(.borderedProminent)
+                }.padding(28).frame(maxWidth: 520, maxHeight: .infinity, alignment: .topLeading)
+            }
+            else if !model.loaded { ProgressView("Checking your connection…").controlSize(.small) }
+            else if !model.enrolled { VStack(spacing: 0) { Banners(model: model); JoinView(model: model) } }
             else {
-                Picker("Show", selection: $model.tab) {
-                    ForEach(Tab.allCases, id: \.self) { Text($0 == .activity && model.unseen && model.tab != .activity ? "Activity •" : $0.rawValue).accessibilityLabel($0 == .activity && model.unseen ? "Activity, new" : $0.rawValue).tag($0) }
-                }.pickerStyle(.segmented).labelsHidden()
-                GeometryReader { area in
-                    ScrollViewReader { list in
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 10) {
-                                now
-                                if model.tab == .people { people } else { ActivityView(model: model, height: area.size.height, scroll: { list.scrollTo($0, anchor: .top) }) }
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        }.coordinateSpace(name: "list")
+                HStack(spacing: 0) {
+                    Sidebar(model: model).frame(width: 240)
+                    Divider()
+                    VStack(spacing: 0) { Banners(model: model); detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading) }
+                }
+            }
+        }.frame(minWidth: 740, maxWidth: .infinity, minHeight: 460, maxHeight: .infinity)
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch model.place {
+        case .settings: SettingsView(model: model)
+        case .person(let id): if let person = model.people.first(where: { $0.id == id }) { PersonPane(model: model, person: person).id(id) } else { nothing }
+        case .request(let id):
+            if let item = model.incoming.first(where: { $0.id == id }) { if item.isScreen { InvitePane(model: model, item: item) } else { ApprovePane(model: model, item: item).id(id) } }
+            else if let item = model.activity.first(where: { $0.id == id }) { ActivityPane(model: model, item: item).id(id) }
+            else if let item = model.decided[id] { Pane(title: item.title, detail: item.name) { ProgressView("Sending your choice…").controlSize(.small) } }
+            else { nothing }
+        case nil: nothing
+        }
+    }
+    private var nothing: some View {
+        VStack(spacing: 4) {
+            Text(model.people.isEmpty ? "No teammates yet" : "Nothing selected").font(.title3.weight(.semibold))
+            Text(model.busy ? "Your agent is working. New requests show here when it finishes." : model.people.isEmpty ? "Teammates appear on the left once they connect. To add someone, ask your admin for an invitation." : "Choose a request or a person on the left.")
+                .foregroundStyle(.secondary).multilineTextAlignment(.center)
+        }.frame(maxWidth: 340).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// What needs saying whatever is open.
+private struct Banners: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        VStack(spacing: 8) {
+            if let notice = model.notice {
+                banner(notice.title, notice.detail, .secondary) { if let link = notice.link { Link("Open System Settings", destination: link) }; Button("Dismiss") { model.notice = nil } }
+            }
+            if model.enrolled && !model.running { banner("You’re disconnected", "Teammates can’t reach you.", .orange) { Button("Connect") { model.app.performService("start") }.buttonStyle(.borderedProminent) } }
+            else if model.enrolled, let problem = model.problem {
+                banner("Can’t reach the server", problem, .orange) { Button("Try again") { model.app.loadPeople() }; Button("Connection…") { model.settingsTab = .connection; model.place = .settings } }
+            }
+        }.padding(.horizontal, 20).padding(.top, model.notice != nil || model.enrolled && (!model.running || model.problem != nil) ? 14 : 0)
+    }
+    private func banner<Actions: View>(_ title: String, _ detail: String, _ color: Color, @ViewBuilder actions: () -> Actions) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) { Text(title).fontWeight(.semibold); Text(detail).foregroundStyle(.secondary).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+            Spacer(minLength: 8)
+            actions()
+        }.padding(.horizontal, 12).padding(.vertical, 9).background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 8)).accessibilityElement(children: .contain)
+    }
+}
+
+// MARK: The list on the left
+
+private struct Sidebar: View {
+    @ObservedObject var model: AppModel
+    private var working: [Activity] { model.activity.filter(\.working) }
+    private var waiting: [Activity] { model.activity.filter { $0.finished == nil && !$0.working } }
+    private var earlier: [Activity] { model.activity.filter { $0.finished != nil } }
+    var body: some View {
+        // A row that moves to another section leaves the list for a moment. What
+        // is open must stay open then, so only a real choice counts.
+        List(selection: Binding(get: { model.place }, set: { if let place = $0 { model.place = place } })) {
+            if !model.incoming.isEmpty { Section("Needs you") { ForEach(model.incoming) { row(.request($0.id), $0.name, $0.isScreen ? "Wants to show you a screen" : $0.title, $0.name + ($0.about.isEmpty ? "" : ", " + $0.about)) } } }
+            if !working.isEmpty { Section("Working now") { ForEach(working) { row(.request($0.id), $0.requester, $0.title, $0.sent ? "\($0.requester)’s agent, for you" : "Your agent, for \($0.requester)", spins: true) } } }
+            if !waiting.isEmpty { Section("Waiting") { ForEach(waiting) { row(.request($0.id), $0.requester, $0.title, "For \($0.requester) to \($0.forPerson ? "answer" : "allow it")") } } }
+            Section("People") {
+                if model.people.isEmpty { Text(model.peopleLoaded ? "Nobody else yet" : "Looking for your teammates…").foregroundStyle(.secondary) }
+                ForEach(model.people) { PersonRow(model: model, person: $0).tag(Place.person($0.id)) }
+            }
+            if !earlier.isEmpty {
+                Section { ForEach(earlier) { item in
+                    row(.request(item.id), item.requester, item.title, item.sent ? item.headline : item.outcome, unread: item.unread)
+                        .contextMenu { Button("Remove") { model.app.forget([item]) }.disabled(!model.canForget) }
+                } } header: {
+                    HStack {
+                        Text("Earlier"); Spacer()
+                        Button("Clear") { model.app.forget(earlier.filter { !$0.unread }) }.buttonStyle(.link).disabled(!model.canForget || earlier.allSatisfy(\.unread))
+                            .help(model.canForget ? "Clear these from this Mac. Answers you haven’t read stay." : "You can clear these when your agent is free and you are connected")
+                            .padding(.trailing, 14)
                     }
                 }
-                if !model.people.isEmpty && model.tab == .people && model.sharing == nil {
-                    Divider()
-                    Text(model.aiming.map { "Let go on the window \($0.name) should see. Press Esc to cancel." } ?? (canShareWindows ? "To show someone a window, drag their pointer onto it, or drag the Team Relay icon from the menu bar." : "Click Share… to show someone your screen.") + " They can point at it, but can’t click or type.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
             }
         }
-        .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 14)
-        .frame(minWidth: 320, maxWidth: .infinity, minHeight: 380, maxHeight: .infinity, alignment: .topLeading)
+        .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, spacing: 0) { bottom }
     }
 
-    private var join: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Join your team").font(.title2.weight(.semibold))
-            Text("You need the relay address and an invitation from your admin.").foregroundStyle(.secondary)
-            Button("Connect to your team…") { model.app.showSetup() }.buttonStyle(.borderedProminent).controlSize(.large)
-        }.padding(.top, 8)
-    }
-
-    @ViewBuilder private var people: some View {
-        if model.people.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                if !model.peopleLoaded { Text(model.problem == nil ? "Looking for your teammates…" : "Your teammates will appear here once the relay answers.").foregroundStyle(.secondary) }
-                else {
-                    Text("Nobody else is online").fontWeight(.semibold)
-                    Text("Teammates appear here while their Mac is on and connected. To add someone, ask your admin for an invitation.").foregroundStyle(.secondary)
-                }
-            }.fixedSize(horizontal: false, vertical: true).padding(8)
-        }
-        VStack(spacing: 4) { ForEach(model.people) { PersonRow(model: model, person: $0) } }
-    }
-
-    @ViewBuilder private var now: some View {
-        if let notice = model.notice { Card(color: .secondary, title: notice.title, detail: notice.detail, full: true) { Button("Dismiss") { model.notice = nil } } }
-        if !model.running {
-            Card(color: .secondary, title: "You’re disconnected", detail: "Teammates can’t reach you") { Button("Connect") { model.app.startConnection() }.buttonStyle(.borderedProminent) }
-        }
-        if model.running, let problem = model.problem { Card(color: .orange, title: "Can’t reach the relay", detail: problem, full: true) { Button("Try again") { model.app.loadPeople() } } }
-        if let connecting = model.connecting {
-            Card(color: Color(nsColor: Person.color(connecting.name)), title: "Connecting to \(connecting.name)…", detail: "This can take up to 20 seconds on another network") { ProgressView().controlSize(.small); Button("Cancel") { model.app.cancelJoin() } }
-        }
-        if model.tab == .people { IncomingCards(model: model) }
-        if model.busy && model.tab == .people { Card(color: .accentColor, title: "Your agent is working", detail: "On a request you allowed") { Button("See") { model.tab = .activity } } }
-        if let sharing = model.sharing {
-            Card(color: .accentColor, title: sharing.joined ? "\(sharing.name) can see" : "Waiting for \(sharing.name)", detail: sharing.what + (sharing.viaRelay ? ", via relay" : "")) {
-                Button("Stop") { model.app.stopSharing() }.tint(.red)
-            }
-        }
-        if let watching = model.watching {
-            Card(color: Color(nsColor: Person.color(watching.name)), title: "\(watching.name)’s screen", detail: (watching.minimized ? "Minimized, still live" : "Open") + (watching.viaRelay ? ", via relay" : "")) {
-                Button("Show") { model.app.showWatched() }.buttonStyle(.borderedProminent)
-            }
-        }
-    }
-}
-
-struct IncomingCards: View {
-    @ObservedObject var model: AppModel
-    var body: some View {
-        ForEach(model.incoming.filter { $0.id != model.connecting?.id }) { item in
-            Card(color: Color(nsColor: Person.color(item.name)), title: item.name, detail: item.isScreen ? "Wants to show you a screen" : item.title + (item.about.isEmpty ? "" : "\n" + item.about)) {
-                if item.isScreen { Button("Decline") { model.app.decline(item.id) } }
-                Button(item.isScreen ? "Join" : "Review…") { model.app.open(item.id) }.buttonStyle(.borderedProminent)
-            }
-        }
-    }
-}
-
-struct Card<Actions: View>: View {
-    let color: Color, title: String, detail: String
-    var full = false // Show all of the detail, however long.
-    @ViewBuilder let actions: Actions
-    var body: some View {
-        HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 4, height: 32)
+    private func row(_ place: Place, _ person: String, _ title: String, _ detail: String, spins: Bool = false, unread: Bool = false) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Pointer(person: person, selected: model.place == place).padding(.top, 2)
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).fontWeight(.semibold).lineLimit(1)
-                Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(full ? nil : 2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+                Text(title).lineLimit(1)
+                HStack(spacing: 5) { if spins { ProgressView().controlSize(.mini) }; Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
             }
-            Spacer(minLength: 4)
-            actions
-        }
-        .padding(10).background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 9))
-        .accessibilityElement(children: .contain)
+            Spacer(minLength: 0)
+            if unread { Circle().fill(model.place == place ? Color.white : Color.accentColor).frame(width: 7, height: 7).padding(.top, 6).accessibilityLabel("New") }
+        }.padding(.vertical, 2).accessibilityElement(children: .combine).help(title).tag(place)
+    }
+
+    private var bottom: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Divider()
+            if let sharing = model.sharing {
+                line(sharing.joined ? "\(sharing.name) can see" : "Waiting for \(sharing.name)", sharing.what + (sharing.viaRelay ? ", via relay" : "")) { Button(sharing.joined ? "Stop" : "Cancel") { model.app.stopSharing() } }
+            }
+            if let watching = model.watching {
+                line("\(watching.name)’s screen", (watching.minimized ? "Minimized, still live" : "Open") + (watching.viaRelay ? ", via relay" : "")) { Button("Show") { model.app.showWatched() } }
+            }
+            if model.notificationsOff {
+                line("Notifications are off", "macOS blocks them") { Link("Fix…", destination: notificationSettings) }
+            }
+            HStack {
+                Button { model.place = .settings } label: { Label("Settings", systemImage: "gearshape").padding(.horizontal, 8).padding(.vertical, 5).background(model.place == .settings ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).accessibilityAddTraits(model.place == .settings ? .isSelected : [])
+                Spacer()
+                Circle().fill(model.running && model.problem == nil ? Color.green : .orange).frame(width: 7, height: 7).accessibilityHidden(true)
+                Text(!model.running ? "Disconnected" : model.problem == nil ? "Connected" : "Server away").font(.callout).foregroundStyle(.secondary)
+            }.padding(.leading, 6).padding(.trailing, 14)
+        }.padding(.bottom, 9).background(.bar)
+    }
+    private func line<Action: View>(_ title: String, _ detail: String, @ViewBuilder action: () -> Action) -> some View {
+        HStack { VStack(alignment: .leading, spacing: 0) { Text(title).fontWeight(.semibold).lineLimit(1); Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(1) }; Spacer(minLength: 4); action() }.padding(.horizontal, 14).accessibilityElement(children: .contain)
     }
 }
 
-struct PersonRow: View {
+private struct Pointer: View {
+    let person: String, selected: Bool
+    var online = true
+    @Environment(\.controlActiveState) private var window
+    var body: some View { PointerShape().fill(selected && window == .key ? Color.white : online ? Color(nsColor: Person.color(person)) : Color.secondary.opacity(0.5)).frame(width: 13, height: 16).accessibilityHidden(true) }
+}
+
+private struct PersonRow: View {
     @ObservedObject var model: AppModel
     let person: Person
-    @State private var hovering = false
-    private var color: Color { Color(nsColor: person.color) }
-    private var canShare: Bool { person.online && model.sharing == nil }
+    private var canShare: Bool { canShareWindows && person.online && model.sharing == nil }
+    var body: some View {
+        HStack(spacing: 8) {
+            Pointer(person: person.name, selected: model.place == .person(person.id), online: person.online)
+                .opacity(model.aiming == person ? 0.2 : 1) // It is with the mouse now.
+                .overlay { PointerHandle(app: model.app, person: person, enabled: canShare).padding(-5).help(canShare ? "Drag onto a window to show it to \(person.name)" : "") }
+            Text(person.name).lineLimit(1)
+            Spacer(minLength: 0)
+            if !person.online { Text("Offline").font(.callout).foregroundStyle(.secondary) }
+        }.padding(.vertical, 2).accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: What is open on the right
+
+// A title, what is under it, and buttons that stay in view.
+private struct Pane<Content: View, Footer: View>: View {
+    let title: String, detail: String
+    @ViewBuilder let content: Content
+    @ViewBuilder let footer: Footer
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.title2.weight(.semibold)).textSelection(.enabled).accessibilityAddTraits(.isHeader)
+                        if !detail.isEmpty { Text(detail).foregroundStyle(.secondary) }
+                    }
+                    content
+                }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: 640, alignment: .leading).padding(22).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if Footer.self != EmptyView.self { Divider(); footer.padding(.horizontal, 22).padding(.vertical, 12) }
+        }
+    }
+}
+extension Pane where Footer == EmptyView {
+    init(title: String, detail: String, @ViewBuilder content: () -> Content) { self.title = title; self.detail = detail; self.content = content(); footer = EmptyView() }
+}
+
+private struct Quote: View {
+    let text: String, person: String
+    var body: some View {
+        Text(verbatim: text).textSelection(.enabled).padding(.leading, 13)
+            .overlay(alignment: .leading) { RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: Person.color(person))).frame(width: 3) }
+    }
+}
+
+private struct Facts: View {
+    let facts: [(String, String)]
+    var body: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 4) {
+            ForEach(facts.filter { !$0.1.isEmpty }, id: \.0) { fact in GridRow { Text(fact.0).foregroundStyle(.secondary); Text(verbatim: fact.1).textSelection(.enabled) } }
+        }
+    }
+}
+
+private struct ApprovePane: View {
+    @ObservedObject var model: AppModel
+    let item: Incoming
+    @State private var level = "ask_always"
+    @State private var replying: Bool
+    @State private var reply = ""
+    @State private var ownChat = false
+    @State private var chat = ""
+    init(model: AppModel, item: Incoming) { self.model = model; self.item = item; _replying = State(initialValue: item.forPerson) }
+
+    private var proposal: Proposal? { model.proposals[item.id] }
+    private var readOnly: Bool { model.agent.permission == "read_only" || item.readsOnly }
+    private var mayEdit: Bool { !readOnly && model.agent.permission == "guarded_write" }
+    private var chatID: String? { UUID(uuidString: chat.trimmingCharacters(in: .whitespaces))?.uuidString.lowercased() }
 
     var body: some View {
-        HStack(spacing: 10) {
-            PointerShape().fill(person.online ? color : Color.secondary.opacity(0.5)).frame(width: 20, height: 24)
-                .opacity(model.aiming == person ? 0.2 : 1) // It is with the mouse now.
-                .frame(width: 38, height: 38)
-                .background(color.opacity(canShare && canShareWindows ? (hovering ? 0.28 : 0.13) : 0), in: RoundedRectangle(cornerRadius: 9))
-                .overlay { if canShareWindows { PointerHandle(app: model.app, person: person, enabled: canShare).onHover { hovering = $0 }.help(canShare ? "Drag onto a window to show it to \(person.name)" : "") } }
-                .accessibilityHidden(true) // Share… does the same without a mouse.
-            VStack(alignment: .leading, spacing: 1) {
-                Text(person.name).font(.body.weight(.semibold)).lineLimit(1)
-                Text(person.online ? person.device : "Offline").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+        Pane(title: item.title, detail: item.forPerson ? "\(item.name) sent this to you" : "\(item.name) wants to ask your agent") {
+            Quote(text: proposal?.prompt ?? item.preview, person: item.name)
+            Facts(facts: item.facts + [("Files", (proposal?.files ?? []).joined(separator: "\n")), ("Asks for", (proposal?.access ?? []).joined(separator: "\n"))])
+            if replying {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Your reply").fontWeight(.semibold)
+                    TextEditor(text: $reply).font(.body).frame(height: 110).padding(4).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary)).accessibilityLabel("Your reply")
+                    Text("Your agent does not run. \(item.name) sees that you wrote this yourself.").foregroundStyle(.secondary)
+                }
+            } else {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 10) {
+                    if model.agent.runtime == "claude-code" {
+                        GridRow {
+                            Text("Answer from")
+                            VStack(alignment: .leading, spacing: 6) {
+                                Picker("Answer from", selection: $ownChat) { Text("A new chat").tag(false); Text("A copy of one of my chats").tag(true) }.labelsHidden().fixedSize()
+                                if ownChat { TextField("Chat ID, from /status in that chat", text: $chat).textFieldStyle(.roundedBorder).frame(maxWidth: 340) }
+                            }
+                        }
+                    }
+                    GridRow {
+                        Text("Allow")
+                        if ownChat { Text("Just this once").foregroundStyle(.secondary) }
+                        else {
+                            Picker("Allow", selection: $level) {
+                                Text("Just this once").tag("ask_always"); Text("This conversation, for 30 minutes").tag("conversation_30m")
+                                Text("Always for \(item.name)").tag("teammate_always"); Text("Always for my whole team").tag("all_always")
+                            }.labelsHidden().fixedSize()
+                        }
+                    }
+                }
             }
-            Spacer(minLength: 4)
-            if canShare {
-                Button("Share…") { model.app.choose(person) }.help(canShareWindows ? "Choose a window or your whole screen to show \(person.name)" : "Show \(person.name) your whole screen").accessibilityLabel("Share with \(person.name)")
+        } footer: {
+            VStack(alignment: .leading, spacing: 10) {
+                if !replying { summary.fixedSize(horizontal: false, vertical: true) }
+                HStack {
+                    Button("Decline") { model.app.decline(item.id) }
+                    Button(replying ? "Let my agent answer" : "Reply myself") { replying.toggle() }
+                    Spacer()
+                    if replying {
+                        Button("Send reply") { model.app.decide(item.id, ["reply", item.id], input: ["answer": reply]) }.buttonStyle(.borderedProminent).disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } else {
+                        // Never plain Return: this may open while someone types.
+                        Button(ownChat || !level.hasSuffix("always") || level == "ask_always" ? "Allow" : "Always allow") { model.app.decide(item.id, ["approve", item.id, ownChat ? "ask_always" : level] + (ownChat ? [chatID ?? ""] : [])) }
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(ownChat && chatID == nil).help("Command-Return")
+                    }
+                }
             }
         }
-        .foregroundStyle(person.online ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
-        .padding(.horizontal, 4).padding(.vertical, 6)
+    }
+
+    private var summary: Text {
+        var text = Text("\(model.agent.name) answers in ") + Text(verbatim: shortPath(model.agent.folder)).fontWeight(.semibold) + Text(". ")
+        if readOnly { text = text + Text("It can read files, not change them.") }
+        else if mayEdit { text = text + Text("It can change files and run commands.").fontWeight(.semibold).foregroundColor(.orange) }
+        else { text = text + Text("Your rules in config.yaml apply.") }
+        if ownChat { return text + Text(" Anything in that chat can end up in the answer, now and later in this conversation.").foregroundColor(.orange) }
+        switch level {
+        case "conversation_30m": return text + Text(" For 30 minutes, more questions in this conversation start without asking you.").foregroundColor(.orange)
+        case "teammate_always": return text + Text(" \(item.name)’s future questions start without asking you.").foregroundColor(.orange)
+        case "all_always": return text + Text(" Anyone on your team can ask without you being asked.").foregroundColor(.orange)
+        default: return text
+        }
+    }
+}
+
+private struct InvitePane: View {
+    @ObservedObject var model: AppModel
+    let item: Incoming
+    private var joining: Bool { model.connecting?.id == item.id }
+    var body: some View {
+        Pane(title: "\(item.name) wants to show you a screen", detail: "") {
+            Text("It opens in its own window. \(item.name) sees where you point. You can’t click or type on their Mac.")
+            if joining { ProgressView("Connecting. This can take up to 20 seconds on another network.").controlSize(.small) }
+        } footer: {
+            HStack {
+                if joining { Button("Cancel") { model.app.cancelJoin() } } else { Button("Decline") { model.app.decline(item.id) } }
+                Spacer()
+                Button("Join") { model.app.open(item.id) }.buttonStyle(.borderedProminent).disabled(model.connecting != nil)
+            }
+        }
+    }
+}
+
+private struct ActivityPane: View {
+    @ObservedObject var model: AppModel
+    let item: Activity
+    @State private var copied = false
+    @State private var ending = false
+    private var resumable: Bool { item.runtime == "claude-code" && !item.session.isEmpty && item.finished != nil }
+    private var time: String { Calendar.current.isDateInToday(item.started) ? item.started.formatted(date: .omitted, time: .shortened) : item.started.formatted(.dateTime.day().month(.abbreviated).hour().minute()) }
+    var body: some View {
+        Pane(title: item.title, detail: (item.sent ? "You asked \(item.requester), " : "\(item.requester) asked, ") + time) {
+            if let asked = model.proposals[item.id]?.prompt { Quote(text: asked, person: item.requester) }
+            HStack(spacing: 7) { if item.working { ProgressView().controlSize(.small) }; Text(item.summary).fontWeight(.semibold) }
+            Facts(facts: [("About", item.about)] + (item.sent || item.folder.isEmpty ? [] : [("Folder", shortPath(item.folder)), ("Access", item.policy == "read_only" ? "Read-only" : "Could change files and run commands")]))
+            if !item.error.isEmpty { Text(verbatim: item.error).textSelection(.enabled) }
+            else if !item.answer.isEmpty { Text(formatted(item.answer)).lineSpacing(2).textSelection(.enabled) }
+        } footer: {
+            HStack {
+                if item.finished == nil {
+                    if item.sent { Button("Cancel request") { model.app.cancelSent(item) } }
+                    else { Button(ending ? "Stopping…" : "Stop") { ending = true; model.app.stopRun(item) { ending = false } }.disabled(ending).help("Your agent stops. What it already did stays done."); Text("You can open this chat when it finishes.").foregroundStyle(.secondary) }
+                    Spacer()
+                } else {
+                    Button("Remove") { model.app.forget([item]) }.disabled(!model.canForget)
+                    Spacer()
+                    if resumable { Button(copied ? "Copied. Paste it in Terminal" : "Copy command to open this chat") { copied = model.app.copyResume(item) }.help("Opens your own copy of this chat in Terminal. \(item.requester) does not see what you add.") }
+                }
+            }
+        }.onAppear { model.app.readOpen() }
+    }
+}
+
+private struct PersonPane: View {
+    @ObservedObject var model: AppModel
+    let person: Person
+    @State private var copied = false
+    @State private var chosen: String?
+    private var example: String { "Ask \(person.name)’s agent how their login check works" }
+    private let grid = [GridItem(.adaptive(minimum: 150), spacing: 10)]
+    var body: some View {
+        Pane(title: person.name, detail: person.online ? "Online, \(person.device)" : "Offline") {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Ask \(person.name)’s agent").font(.headline)
+                Text("Ask from any of your chats, so your agent can add the details:").foregroundStyle(.secondary)
+                HStack {
+                    Text(example).textSelection(.enabled); Spacer()
+                    Button(copied ? "Copied" : "Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(example, forType: .string); copied = true }
+                }.padding(.horizontal, 11).padding(.vertical, 8).overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.quaternary))
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Show \(person.name) something").font(.headline)
+                if let sharing = model.sharing { Text(sharing.joined ? "\(sharing.name) can see \(sharing.what)." : "Waiting for \(sharing.name) to join. They will see \(sharing.what).").foregroundStyle(.secondary) }
+                else if !person.online { Text("You can share once \(person.name)’s Mac is on and connected.").foregroundStyle(.secondary) }
+                else if model.choosing != person {
+                    Button(canShareWindows ? "Choose a window or screen…" : "Choose a screen…") { chosen = nil; model.app.choose(person) }
+                    Text((canShareWindows ? "Or drag \(person.name)’s arrow from the list onto a window. " : "") + "They can point at it, but can’t click or type.").foregroundStyle(.secondary)
+                } else if let choices = model.choices {
+                    LazyVGrid(columns: grid, spacing: 10) { ForEach(choices) { choice in ChoiceTile(choice: choice, chosen: chosen == choice.id) { chosen = choice.id } } }
+                } else { ProgressView().controlSize(.small) }
+            }
+        } footer: {
+            if model.choosing == person {
+                HStack {
+                    Button("Cancel") { model.choosing = nil }.keyboardShortcut(.cancelAction)
+                    Spacer()
+                    Button("Show to \(person.name)") { if let choice = model.choices?.first(where: { $0.id == chosen }) { model.app.share(choice, with: person) } }
+                        .buttonStyle(.borderedProminent).disabled(!(model.choices ?? []).contains { $0.id == chosen })
+                }
+            }
+        }
+    }
+}
+
+struct ChoiceTile: View {
+    let choice: Choice, chosen: Bool, action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6).fill(.quaternary)
+                    if let image = choice.image { Image(decorative: image, scale: 2).resizable().aspectRatio(contentMode: .fit).padding(5) }
+                    else { Image(systemName: "macwindow").font(.title2).foregroundStyle(.secondary) }
+                }.frame(height: 84)
+                Text(choice.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                Text(choice.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .padding(7).contentShape(Rectangle())
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(chosen ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: chosen ? 2 : 1))
+        }
+        .buttonStyle(.plain).help(choice.title).accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }
 
@@ -271,7 +559,7 @@ struct PointerHandle: NSViewRepresentable {
     let app: RelayApp, person: Person, enabled: Bool
     func makeNSView(context: Context) -> Grip { let view = Grip(app); update(view); return view }
     func updateNSView(_ view: Grip, context: Context) { update(view); view.window?.invalidateCursorRects(for: view) }
-    private func update(_ view: Grip) { view.person = person; view.enabled = { enabled }; view.click = { if enabled { app.choose(person) } } }
+    private func update(_ view: Grip) { view.person = person; view.enabled = { enabled }; view.click = { app.model.place = .person(person.id) } }
 }
 
 // Something to drag onto a window: a person's pointer, or the menu-bar icon. It
@@ -279,7 +567,7 @@ struct PointerHandle: NSViewRepresentable {
 final class Grip: NSView {
     unowned let app: RelayApp
     var person: Person?
-    var enabled: () -> Bool = { true }, click: () -> Void = {}
+    var enabled: () -> Bool = { true }, click: () -> Void = {}, rightClick: (() -> Void)?
     private enum Phase { case idle, pressed(NSPoint), aiming, cancelled }
     private var phase = Phase.idle
     private var timer: Timer?
@@ -288,7 +576,9 @@ final class Grip: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func resetCursorRects() { if person != nil, enabled() { addCursorRect(bounds, cursor: .openHand) } }
+    override func rightMouseDown(with event: NSEvent) { if let act = rightClick { act() } else { super.rightMouseDown(with: event) } }
     override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control), let act = rightClick { act(); return }
         phase = .pressed(NSEvent.mouseLocation); timer?.invalidate()
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] in
             if let self = self { self.track(NSEvent.mouseLocation, down: NSEvent.pressedMouseButtons & 1 == 1) } else { $0.invalidate() }
@@ -317,136 +607,6 @@ final class Grip: NSView {
         timer?.invalidate(); timer = nil
         if case .aiming = phase { app.endAim(dropped: false) }
         phase = .idle
-    }
-}
-
-struct ActivityView: View {
-    @ObservedObject var model: AppModel
-    let height: CGFloat, scroll: (String) -> Void // Of the list on screen.
-    private var earlier: [Activity] { model.activity.filter { $0.finished != nil } }
-    var body: some View {
-        if model.activity.isEmpty && model.incoming.isEmpty {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Nothing yet").fontWeight(.semibold)
-                Text("What you ask your teammates’ agents, and what they ask yours, stays here with the answers.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }.padding(8)
-        } else {
-            // Not lazy: a lazy stack guesses the height of rows out of view, and
-            // closing a long answer could leave it guessing forever.
-            VStack(alignment: .leading, spacing: 18) {
-                if !model.incoming.isEmpty { heading("Needs you"); VStack(spacing: 10) { IncomingCards(model: model) } }
-                section("Waiting for a teammate", model.activity.filter { $0.finished == nil && !$0.working })
-                section("Working now", model.activity.filter { $0.working })
-                if !earlier.isEmpty {
-                    HStack {
-                        heading("Earlier")
-                        Spacer()
-                        Button("Clear") { model.app.forget(earlier.filter { !$0.unread }) }.disabled(!model.canForget || earlier.allSatisfy { $0.unread })
-                            .help(model.canForget ? "Clear these from this Mac. Answers you haven’t read stay." : "You can clear these when your agent is free and you are connected")
-                    }
-                    ForEach(earlier) { ActivityRow(model: model, item: $0, height: height, scroll: scroll) }
-                }
-            }.padding(.vertical, 6)
-            .onAppear { model.app.sawActivity() }.onChange(of: model.activity) { _ in model.app.sawActivity() }
-        }
-    }
-    private func heading(_ text: String) -> some View { Text(text).font(.callout.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader) }
-    @ViewBuilder private func section(_ title: String, _ items: [Activity]) -> some View {
-        if !items.isEmpty { heading(title); ForEach(items) { ActivityRow(model: model, item: $0, height: height, scroll: scroll) } }
-    }
-}
-
-struct ActivityRow: View {
-    @ObservedObject var model: AppModel
-    let item: Activity, height: CGFloat, scroll: (String) -> Void
-    @State private var open = false
-    @State private var cut = false
-    @State private var copied = false
-    @State private var ending = false
-    @State private var above = false // Its top is scrolled out of view.
-    private var answer: String { item.error.isEmpty ? item.answer : item.error }
-    // More than three lines can hold, and quick to lay out for every row.
-    private var start: String { String(answer.prefix(2000)) }
-    var body: some View {
-        HStack(alignment: .top, spacing: 11) {
-            RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: Person.color(item.requester))).frame(width: 4)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 6) {
-                    Text(item.title).fontWeight(.semibold)
-                    if item.unread { Circle().fill(Color.accentColor).frame(width: 7, height: 7).accessibilityLabel("New") }
-                }
-                (Text((item.sent ? "You asked \(item.requester)" : item.requester) + (item.about.isEmpty ? "" : " about \(item.about)") + ", " + (Calendar.current.isDateInToday(item.started) ? item.started.formatted(date: .omitted, time: .shortened) : item.started.formatted(.dateTime.day().month(.abbreviated).hour().minute())) + ". " + item.summary)).font(.callout).foregroundStyle(.secondary)
-                if !answer.isEmpty { Text(open ? answer : start).lineLimit(open ? nil : 3).textSelection(.enabled)
-                    // The second choice appears only when the whole answer does not fit.
-                    .background { if !open { ViewThatFits(in: .vertical) { Text(start).hidden().onAppear { cut = start != answer }; Color.clear.onAppear { cut = true } } } }.padding(.top, 2) }
-                HStack {
-                    if item.working { ProgressView().controlSize(.small).accessibilityLabel("Working") }
-                    if item.finished == nil {
-                        if item.sent { Button("Cancel") { model.app.cancelSent(item) }.disabled(ending) } else { Button(ending ? "Stopping…" : "Stop") { ending = true; model.app.stopRun(item) { ending = false } }.disabled(ending).help("Your agent stops. What it already did stays done.") }
-                    }
-                    if cut || open { Button(open ? "Show less" : "Full answer") {
-                        open.toggle()
-                        // Back to where this answer starts, not to whatever moved up in its place.
-                        if !open && above { DispatchQueue.main.async { scroll(item.id) } }
-                    } }
-                    if item.runtime == "claude-code" && !item.session.isEmpty && item.finished != nil { Button(copied ? "Copied. Paste it in Terminal" : "Copy command to continue") { copied = model.app.copyResume(item) }.help("Paste it in Terminal to carry on in your own copy of this Claude Code session. \(item.requester) does not see what you add.") }
-                }.padding(.top, 2)
-            }.fixedSize(horizontal: false, vertical: true)
-        }.accessibilityElement(children: .contain)
-        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        .contextMenu { if item.finished != nil { Button("Remove") { model.app.forget([item]) }.disabled(!model.canForget) } }
-        .background { GeometryReader { row in
-            let place = row.frame(in: .named("list")), seen = place.maxY > 0 && place.minY < height
-            Color.clear.onAppear { above = place.minY < 0; show(seen) }.onChange(of: seen) { show($0) }.onChange(of: place.minY < 0) { above = $0 }
-        } }
-        .onDisappear { model.onScreen.remove(item.id) }
-    }
-}
-
-extension ActivityRow {
-    private func show(_ seen: Bool) {
-        if seen { model.onScreen.insert(item.id); model.app.sawActivity() } else { model.onScreen.remove(item.id) }
-    }
-}
-
-struct ChooseView: View {
-    @ObservedObject var model: AppModel
-    let person: Person
-    var body: some View {
-        HStack {
-            Text("What should \(person.name) see?").font(.headline)
-            Spacer()
-            Button("Cancel") { model.choosing = nil }.keyboardShortcut(.cancelAction)
-        }
-        if let choices = model.choices {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 136), spacing: 10)], spacing: 10) {
-                    ForEach(choices) { choice in ChoiceTile(choice: choice) { model.app.share(choice, with: person) } }
-                }.padding(2)
-            }
-        } else { ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity) }
-    }
-}
-
-struct ChoiceTile: View {
-    let choice: Choice, action: () -> Void
-    @State private var hovering = false
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6).fill(.quaternary)
-                    if let image = choice.image { Image(decorative: image, scale: 2).resizable().aspectRatio(contentMode: .fit).padding(5) }
-                    else if case .picker = choice.source { Image(systemName: "macwindow.badge.plus").font(.title2).foregroundStyle(.secondary) }
-                    else { Image(systemName: "macwindow").font(.title2).foregroundStyle(.secondary) }
-                }.frame(height: 84)
-                Text(choice.title).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text(choice.detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            .padding(7).contentShape(Rectangle())
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(hovering ? Color.accentColor : Color.secondary.opacity(0.25), lineWidth: hovering ? 2 : 1))
-        }
-        .buttonStyle(.plain).onHover { hovering = $0 }.help(choice.title)
     }
 }
 
@@ -693,15 +853,15 @@ final class PointerAim {
 
 extension RelayApp {
     func buildMainWindow() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 500), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Team Relay"; window.isReleasedWhenClosed = false; window.contentMinSize = NSSize(width: 320, height: 380)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.title = "Team Relay"; window.isReleasedWhenClosed = false; window.contentMinSize = NSSize(width: 740, height: 460)
         window.contentView = NSHostingView(rootView: MainView(model: model))
-        window.center(); window.setFrameAutosaveName("main"); mainWindow = window
+        window.center(); window.setFrameAutosaveName("window"); mainWindow = window
     }
 
     @objc func showMain() {
         guard let window = mainWindow else { return }
-        loadPeople(); loadActivity(); NSApp.activate(ignoringOtherApps: true)
+        loadPeople(); loadActivity(); checkNotifications(); NSApp.activate(ignoringOtherApps: true)
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
     }
@@ -714,10 +874,8 @@ extension RelayApp {
 
     func syncModel() {
         model.set(\.enrolled, enrolled); model.set(\.running, running); model.set(\.busy, busy)
-        model.set(\.incoming, pending.map {
-            let text = $0["prompt_preview"] as? String ?? "", person = $0["requires_person"] as? Bool ?? false
-            return Incoming(id: $0["request_id"] as? String ?? "", name: $0["requester_display_name"] as? String ?? "A teammate", title: $0["title"] as? String ?? "Request for your agent", isScreen: person && ScreenInvite(text) != nil, forPerson: person, about: RequestDetails($0["context"]).short)
-        })
+        model.set(\.incoming, pending.map(Incoming.init))
+        if model.place == nil, let first = model.incoming.first.map({ Place.request($0.id) }) ?? model.people.first.map({ Place.person($0.id) }) { model.place = first }
         if let window = viewerWindow, let watched = watched { model.set(\.watching, Watching(name: watched.name, minimized: window.isMiniaturized, viaRelay: watched.viaRelay)) } else { model.set(\.watching, nil) }
         NSApp.dockTile.badgeLabel = pending.isEmpty ? nil : "\(pending.count)"
     }
@@ -739,6 +897,7 @@ extension RelayApp {
             self.model.set(\.people, self.agents.map {
                 Person(id: $0["agent_id"] as? String ?? "", name: $0["display_name"] as? String ?? "Teammate", device: $0["device_name"] as? String ?? "", online: $0["online"] as? Bool ?? false)
             }.sorted { ($0.online ? 0 : 1, $0.name, $0.id) < ($1.online ? 0 : 1, $1.name, $1.id) })
+            self.syncModel()
         }
     }
 
@@ -746,21 +905,27 @@ extension RelayApp {
         call(["activity"]) { result in
             guard case .success(let value) = result else { return }
             self.model.set(\.activity, ((value as? [String: Any])?["entries"] as? [[String: Any]] ?? []).compactMap(Activity.init))
-            self.sawActivity(); self.announceAnswers()
+            for item in self.model.activity where self.model.decided[item.id] != nil { self.model.decided[item.id] = nil }
+            self.readOpen(); self.announceAnswers()
         }
     }
-    var readingActivity: Bool { NSApp.isActive && mainWindow?.isVisible == true && mainWindow?.isMiniaturized == false && model.tab == .activity && model.choosing == nil }
-    // An answer counts as read once its row was in view in the front app.
-    func sawActivity() {
-        guard readingActivity else { return }
-        if let stamp = model.activity.first(where: { !$0.sent })?.stamp, stamp != model.seenActivity {
-            UserDefaults.standard.set(stamp, forKey: "seenActivity")
-            DispatchQueue.main.async { self.model.seenActivity = stamp }
+    // What is open: load the whole request, and count an answer as read.
+    func opened() {
+        model.choosing = nil
+        guard case .request(let id) = model.place else { return }
+        readOpen()
+        guard model.proposals[id] == nil, pending.contains(where: { $0["request_id"] as? String == id }) else { return }
+        call(["inspect", id]) { result in
+            guard case .success(let value) = result, let proposal = value as? [String: Any], let prompt = proposal["prompt"] as? String else { return }
+            self.model.proposals[id] = Proposal(prompt: prompt, files: (proposal["attachments"] as? [[String: Any]] ?? []).map { $0["name"] as? String ?? "File" },
+                access: (proposal["requested_access"] as? [[String: Any]] ?? []).map { "\($0["workspace_alias"] as? String ?? "Workspace"): \(["read_only": "read only", "guarded_write": "edit and run commands"][$0["mode"] as? String ?? ""] ?? "your rules")" })
         }
-        let ids = model.activity.filter { $0.unread && model.onScreen.contains($0.id) }.map { $0.id }
-        guard model.canForget, !markingRead, !ids.isEmpty else { return } // Otherwise at the next refresh.
+    }
+    func inFront(_ id: String) -> Bool { NSApp.isActive && mainWindow?.isVisible == true && mainWindow?.isMiniaturized == false && model.place == .request(id) }
+    func readOpen() {
+        guard case .request(let id) = model.place, inFront(id), model.canForget, !markingRead, model.activity.first(where: { $0.id == id })?.unread == true else { return } // Otherwise at the next refresh.
         markingRead = true
-        call(["activity-read"] + ids) { result in
+        call(["activity-read", id]) { result in
             self.markingRead = false
             if case .success = result { self.loadActivity() }
         }
@@ -786,28 +951,66 @@ extension RelayApp {
         }
     }
 
-    // MARK: Telling the person an answer came
+    // MARK: Telling the person
 
+    func checkNotifications() {
+        guard Bundle.main.bundleIdentifier != nil, enrolled else { return }
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            if settings.authorizationStatus == .notDetermined { center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in DispatchQueue.main.async { self.model.set(\.notificationsOff, !allowed) } } }
+            else { DispatchQueue.main.async { self.model.set(\.notificationsOff, settings.authorizationStatus == .denied) } }
+        }
+    }
+    func wants(_ key: String) -> Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+
+    // One request at a time, so that each notification opens its own.
+    func announceRequests() {
+        for item in pending.map(Incoming.init) where seen.insert(item.id).inserted && wants("notifyAsks") {
+            tellPerson(item.id, item.isScreen ? "\(item.name) wants to show you a screen" : item.forPerson ? "\(item.name) sent you a message" : "\(item.name) is asking your agent", item.isScreen ? "Join to see it" : item.title, kind: item.isScreen ? "screen" : "request")
+        }
+    }
     func announceAnswers() {
-        guard Bundle.main.bundleIdentifier != nil else { return }
         let told = Set(UserDefaults.standard.stringArray(forKey: "announced") ?? []), unread = model.activity.filter { $0.unread }
         let fresh = unread.filter { !told.contains($0.id) }
         guard !fresh.isEmpty else { return }
         UserDefaults.standard.set(unread.map { $0.id }, forKey: "announced")
-        if readingActivity { return }
+        guard wants("notifyAnswers") else { return }
+        tellPerson(fresh[0].id, fresh.count == 1 ? fresh[0].headline : "\(fresh.count) of your requests finished", fresh.count == 1 ? fresh[0].title : "Open Team Relay to read them", kind: "answer")
+    }
+    private func tellPerson(_ id: String, _ title: String, _ body: String, kind: String) {
+        guard Bundle.main.bundleIdentifier != nil, !inFront(id) else { return }
         let center = UNUserNotificationCenter.current()
-        center.requestAuthorization(options: [.alert, .sound]) { allowed, _ in
-            guard allowed else { return } // The dot on Activity still shows it.
+        center.getNotificationSettings { settings in
+            guard settings.authorizationStatus == .authorized else {
+                // Someone may be waiting, so never stay silent. The menu bar shows the count.
+                DispatchQueue.main.async { NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.informationalRequest) }
+                return
+            }
             let content = UNMutableNotificationContent()
-            content.title = fresh.count == 1 ? fresh[0].headline : "\(fresh.count) of your requests finished"
-            content.body = fresh.count == 1 ? fresh[0].title : "Open Activity to read them"
-            content.sound = .default
-            center.add(UNNotificationRequest(identifier: fresh[0].id, content: content, trigger: nil))
+            content.title = title; content.body = body; content.sound = .default; content.categoryIdentifier = kind
+            center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
         }
+    }
+    func setUpNotifications() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current(), decline = UNNotificationAction(identifier: "decline", title: "Decline")
+        center.delegate = self
+        // No Allow here: the folder and the access are not in view.
+        center.setNotificationCategories([UNNotificationCategory(identifier: "request", actions: [decline], intentIdentifiers: []),
+            UNNotificationCategory(identifier: "screen", actions: [UNNotificationAction(identifier: "join", title: "Join", options: .foreground), decline], intentIdentifiers: [])])
     }
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .sound]) }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        DispatchQueue.main.async { self.model.tab = .activity; self.showMain(); done() }
+        let id = response.notification.request.identifier, action = response.actionIdentifier
+        DispatchQueue.main.async {
+            switch action {
+            case "decline": self.decline(id)
+            case "join": self.model.place = .request(id); self.open(id)
+            case UNNotificationDefaultActionIdentifier: self.model.place = .request(id); self.showMain()
+            default: break
+            }
+            done()
+        }
     }
     func copyResume(_ item: Activity) -> Bool {
         // A fork: the original continues when this teammate asks again, and what
@@ -817,32 +1020,31 @@ extension RelayApp {
         NSPasteboard.general.setString("cd '\(folder.replacingOccurrences(of: "'", with: "'\\''"))' && claude --resume \(session) --fork-session", forType: .string)
         return true
     }
-    func tell(_ title: String, _ detail: String) { model.choosing = nil; model.notice = Notice(title: title, detail: detail); showMain() }
+    func tell(_ title: String, _ detail: String, link: URL? = nil) { model.choosing = nil; model.notice = Notice(title: title, detail: detail, link: link); showMain() }
+    func showError(_ text: String) { tell("That didn’t work", text) }
 
     func open(_ id: String) {
-        guard let notice = pending.first(where: { $0["request_id"] as? String == id }) else { return }
-        let invite = notice["requires_person"] as? Bool == true ? ScreenInvite(notice["prompt_preview"] as? String ?? "") : nil
-        if let invite = invite { joinScreen(notice, invite, name: notice["requester_display_name"] as? String ?? "A teammate") } else { showApproval(notice) }
+        guard let notice = pending.first(where: { $0["request_id"] as? String == id }), let invite = ScreenInvite(notice["prompt_preview"] as? String ?? "") else { return }
+        joinScreen(notice, invite, name: notice["requester_display_name"] as? String ?? "A teammate")
     }
-    func decline(_ id: String) {
-        if let notice = pending.first(where: { $0["request_id"] as? String == id }) { decide(notice, action: ["deny", id]) }
+    func decline(_ id: String) { decide(id, ["deny", id]) }
+
+    // The request keeps its place in the window while the receiver acts on it.
+    func decide(_ id: String, _ action: [String], input: [String: Any]? = nil) {
+        guard let item = model.incoming.first(where: { $0.id == id }) else { return }
+        model.decided[id] = item; pending.removeAll { $0["request_id"] as? String == id }; rebuildMenu()
+        call(action, input: input) { result in
+            if case .failure(let error) = result { self.model.decided[id] = nil; self.showError(error.localizedDescription) }
+            self.refresh(); self.loadActivity()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.model.decided[id] = nil }
+        }
     }
 
     // MARK: Choosing what to share
 
     func mayCapture() -> Bool {
         if CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() { return true }
-        // The first time, macOS shows its own question.
-        if !UserDefaults.standard.bool(forKey: "askedToCapture") {
-            UserDefaults.standard.set(true, forKey: "askedToCapture")
-            model.notice = Notice(title: "Allow Team Relay to record your screen", detail: "Turn it on in System Settings → Privacy & Security → Screen Recording, then reopen Team Relay.")
-            return false
-        }
-        let alert = NSAlert(); alert.messageText = "Allow Team Relay to record your screen"
-        alert.informativeText = "Turn on Team Relay in System Settings, then quit and reopen it. Nothing is shared until you pick a teammate and they join."
-        alert.addButton(withTitle: "Open System Settings"); alert.addButton(withTitle: "Not now")
-        NSApp.activate(ignoringOtherApps: true)
-        if alert.runModal() == .alertFirstButtonReturn, let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(url) }
+        tell("Allow Team Relay to record your screen", "Turn it on in System Settings, then quit and reopen Team Relay. Nothing is shared until you pick a window and a teammate joins.", link: recordingSettings)
         return false
     }
 
