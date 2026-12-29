@@ -141,11 +141,15 @@ struct MainView: View {
                 Picker("Show", selection: $model.tab) {
                     ForEach(Tab.allCases, id: \.self) { Text($0 == .activity && model.unseen && model.tab != .activity ? "Activity •" : $0.rawValue).accessibilityLabel($0 == .activity && model.unseen ? "Activity, new" : $0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 10) {
-                        now
-                        if model.tab == .people { people } else { ActivityView(model: model) }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
+                GeometryReader { area in
+                    ScrollViewReader { list in
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 10) {
+                                now
+                                if model.tab == .people { people } else { ActivityView(model: model, height: area.size.height, scroll: { list.scrollTo($0, anchor: .top) }) }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.coordinateSpace(name: "list")
+                    }
                 }
                 if !model.people.isEmpty && model.tab == .people && model.sharing == nil {
                     Divider()
@@ -318,6 +322,7 @@ final class Grip: NSView {
 
 struct ActivityView: View {
     @ObservedObject var model: AppModel
+    let height: CGFloat, scroll: (String) -> Void // Of the list on screen.
     private var earlier: [Activity] { model.activity.filter { $0.finished != nil } }
     var body: some View {
         if model.activity.isEmpty && model.incoming.isEmpty {
@@ -326,8 +331,9 @@ struct ActivityView: View {
                 Text("What you ask your teammates’ agents, and what they ask yours, stays here with the answers.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(8)
         } else {
-            // Lazy, so that a row appears only when it is scrolled into view.
-            LazyVStack(alignment: .leading, spacing: 18) {
+            // Not lazy: a lazy stack guesses the height of rows out of view, and
+            // closing a long answer could leave it guessing forever.
+            VStack(alignment: .leading, spacing: 18) {
                 if !model.incoming.isEmpty { heading("Needs you"); VStack(spacing: 10) { IncomingCards(model: model) } }
                 section("Waiting for a teammate", model.activity.filter { $0.finished == nil && !$0.working })
                 section("Working now", model.activity.filter { $0.working })
@@ -338,7 +344,7 @@ struct ActivityView: View {
                         Button("Clear") { model.app.forget(earlier.filter { !$0.unread }) }.disabled(!model.canForget || earlier.allSatisfy { $0.unread })
                             .help(model.canForget ? "Clear these from this Mac. Answers you haven’t read stay." : "You can clear these when your agent is free and you are connected")
                     }
-                    ForEach(earlier) { ActivityRow(model: model, item: $0) }
+                    ForEach(earlier) { ActivityRow(model: model, item: $0, height: height, scroll: scroll) }
                 }
             }.padding(.vertical, 6)
             .onAppear { model.app.sawActivity() }.onChange(of: model.activity) { _ in model.app.sawActivity() }
@@ -346,18 +352,21 @@ struct ActivityView: View {
     }
     private func heading(_ text: String) -> some View { Text(text).font(.callout.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader) }
     @ViewBuilder private func section(_ title: String, _ items: [Activity]) -> some View {
-        if !items.isEmpty { heading(title); ForEach(items) { ActivityRow(model: model, item: $0) } }
+        if !items.isEmpty { heading(title); ForEach(items) { ActivityRow(model: model, item: $0, height: height, scroll: scroll) } }
     }
 }
 
 struct ActivityRow: View {
     @ObservedObject var model: AppModel
-    let item: Activity
+    let item: Activity, height: CGFloat, scroll: (String) -> Void
     @State private var open = false
     @State private var cut = false
     @State private var copied = false
     @State private var ending = false
+    @State private var above = false // Its top is scrolled out of view.
     private var answer: String { item.error.isEmpty ? item.answer : item.error }
+    // More than three lines can hold, and quick to lay out for every row.
+    private var start: String { String(answer.prefix(2000)) }
     var body: some View {
         HStack(alignment: .top, spacing: 11) {
             RoundedRectangle(cornerRadius: 2).fill(Color(nsColor: Person.color(item.requester))).frame(width: 4)
@@ -367,22 +376,36 @@ struct ActivityRow: View {
                     if item.unread { Circle().fill(Color.accentColor).frame(width: 7, height: 7).accessibilityLabel("New") }
                 }
                 (Text((item.sent ? "You asked \(item.requester)" : item.requester) + (item.about.isEmpty ? "" : " about \(item.about)") + ", " + (Calendar.current.isDateInToday(item.started) ? item.started.formatted(date: .omitted, time: .shortened) : item.started.formatted(.dateTime.day().month(.abbreviated).hour().minute())) + ". " + item.summary)).font(.callout).foregroundStyle(.secondary)
-                if !answer.isEmpty { Text(answer).lineLimit(open ? nil : 3).textSelection(.enabled)
+                if !answer.isEmpty { Text(open ? answer : start).lineLimit(open ? nil : 3).textSelection(.enabled)
                     // The second choice appears only when the whole answer does not fit.
-                    .background { ViewThatFits(in: .vertical) { Text(answer).hidden(); Color.clear.onAppear { cut = true }.onDisappear { cut = false } } }.padding(.top, 2) }
+                    .background { if !open { ViewThatFits(in: .vertical) { Text(start).hidden().onAppear { cut = start != answer }; Color.clear.onAppear { cut = true } } } }.padding(.top, 2) }
                 HStack {
                     if item.working { ProgressView().controlSize(.small).accessibilityLabel("Working") }
                     if item.finished == nil {
                         if item.sent { Button("Cancel") { model.app.cancelSent(item) }.disabled(ending) } else { Button(ending ? "Stopping…" : "Stop") { ending = true; model.app.stopRun(item) { ending = false } }.disabled(ending).help("Your agent stops. What it already did stays done.") }
                     }
-                    if cut || open { Button(open ? "Show less" : "Full answer") { open.toggle() } }
+                    if cut || open { Button(open ? "Show less" : "Full answer") {
+                        open.toggle()
+                        // Back to where this answer starts, not to whatever moved up in its place.
+                        if !open && above { DispatchQueue.main.async { scroll(item.id) } }
+                    } }
                     if item.runtime == "claude-code" && !item.session.isEmpty && item.finished != nil { Button(copied ? "Copied. Paste it in Terminal" : "Copy command to continue") { copied = model.app.copyResume(item) }.help("Paste it in Terminal to carry on in your own copy of this Claude Code session. \(item.requester) does not see what you add.") }
                 }.padding(.top, 2)
             }.fixedSize(horizontal: false, vertical: true)
         }.accessibilityElement(children: .contain)
         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
         .contextMenu { if item.finished != nil { Button("Remove") { model.app.forget([item]) }.disabled(!model.canForget) } }
-        .onAppear { model.onScreen.insert(item.id); model.app.sawActivity() }.onDisappear { model.onScreen.remove(item.id) }
+        .background { GeometryReader { row in
+            let place = row.frame(in: .named("list")), seen = place.maxY > 0 && place.minY < height
+            Color.clear.onAppear { above = place.minY < 0; show(seen) }.onChange(of: seen) { show($0) }.onChange(of: place.minY < 0) { above = $0 }
+        } }
+        .onDisappear { model.onScreen.remove(item.id) }
+    }
+}
+
+extension ActivityRow {
+    private func show(_ seen: Bool) {
+        if seen { model.onScreen.insert(item.id); model.app.sawActivity() } else { model.onScreen.remove(item.id) }
     }
 }
 
