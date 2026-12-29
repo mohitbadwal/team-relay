@@ -51,12 +51,12 @@ func run(arguments []string) int {
 		return 2
 	}
 	switch opts.command {
-	case "pending", "inspect", "allow-once", "approve", "reply", "approval-grants", "revoke-approval-grant", "deny":
+	case "pending", "inspect", "allow-once", "approve", "reply", "approval-grants", "revoke-approval-grant", "deny", "stop", "activity-read", "activity-remove":
 		return runControlCommand(opts)
 	case "doctor", "run-once", "run":
 		return runReceiverCommand(opts)
 	default:
-		fmt.Fprintln(os.Stderr, "command must be run, doctor, run-once, pending, inspect, allow-once, approve, reply, approval-grants, revoke-approval-grant, or deny")
+		fmt.Fprintln(os.Stderr, "command must be run, doctor, run-once, pending, inspect, allow-once, approve, reply, approval-grants, revoke-approval-grant, deny, stop, activity-read, or activity-remove")
 		return 2
 	}
 }
@@ -334,7 +334,7 @@ func controlRequestTarget(opts options) (string, string, []byte, error) {
 			return "", "", nil, errors.New("pending does not accept arguments")
 		}
 		return http.MethodGet, "/v1/pending", nil, nil
-	case "inspect", "allow-once", "deny":
+	case "inspect", "allow-once", "deny", "stop":
 		if len(opts.commandArgs) != 1 || strings.TrimSpace(opts.commandArgs[0]) == "" {
 			return "", "", nil, fmt.Errorf("%s requires exactly one request_id", opts.command)
 		}
@@ -371,6 +371,15 @@ func controlRequestTarget(opts options) (string, string, []byte, error) {
 			return "", "", nil, err
 		}
 		return http.MethodPost, "/v1/requests/" + url.PathEscape(strings.TrimSpace(opts.commandArgs[0])) + "/reply", body, nil
+	case "activity-read", "activity-remove":
+		if len(opts.commandArgs) == 0 {
+			return "", "", nil, fmt.Errorf("%s requires at least one request_id", opts.command)
+		}
+		body, err := json.Marshal(map[string][]string{"request_ids": opts.commandArgs})
+		if err != nil {
+			return "", "", nil, err
+		}
+		return http.MethodPost, "/v1/activity/" + strings.TrimPrefix(opts.command, "activity-"), body, nil
 	case "approval-grants":
 		if len(opts.commandArgs) != 0 {
 			return "", "", nil, errors.New("approval-grants does not accept arguments")

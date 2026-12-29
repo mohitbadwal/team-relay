@@ -74,9 +74,20 @@ teammate's computer.
   terminally cancelled instead of being released for execution.
 - Runtime executable paths, flags, models, credentials, MCPs, and permission
   profiles are recipient-owned and never accepted from a remote request.
-- The last 50 requests this device ran or answered are kept in `activity.json`
-  in the private receiver state directory: requester, title, answer and session
-  ID, never the prompt. The relay does not receive it. Deleting it is safe.
+- Requests this device ran, answered, declined, missed or sent are kept in
+  `activity.json` in the private receiver state directory: the other person,
+  title, answer, request details and, for its own runs, the session ID; never the
+  prompt. It holds about 200 entries for 30 days, longer only while one is open or
+  unread. The relay does not receive it. Clearing an entry erases its text here,
+  not the relay's copy (kept up to seven days) or the other person's.
+- A request's `context` (project, branch, subject, app) is written by the
+  requester's client and shown to the recipient. It is a claim, not proof, and
+  never selects a folder, session, permission or approval. The client strips
+  credentials from a Git remote and sends no local path.
+- `GET /v1/outbox` returns only requests the calling device sent, without prompts
+  or answers.
+- While a teammate's request runs, the local control API stays locked except for
+  health and stopping a run, which can only end work.
 - Approval grants are private recipient-local state. The requester cannot ask
   for, select, or inspect them. `ask_always` authorizes only the current request
   and stores no grant. `conversation_30m` is bound to the conversation and its

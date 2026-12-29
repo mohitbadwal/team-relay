@@ -62,9 +62,19 @@ and existing enrollment. A conflicting `team-relay` entry from a different
 installation is reported, never silently overwritten.
 
 After setup, the Team Relay window shows your teammates, anything waiting for you,
-and what is being shared. **Activity** keeps what teammates asked and what your
-agent answered, on this Mac only. Closing the window leaves the app in the Dock
-and menu bar.
+and what is being shared. **Activity** shows what you asked and what teammates
+asked you: what needs you, what is waiting or being worked on now, and earlier
+answers. You are notified when an answer arrives. Entries stay on this Mac for 30
+days, or until you clear them; answers you have not read stay longer. Closing the
+window leaves the app in the Dock and menu bar.
+
+A request also says what it is about: the repository and branch your agent works
+in, the pull request or issue if your agent knows it, and the app it was sent
+from. It never includes folder paths or session IDs. Ask your agent to leave the
+project details out when a question is not about that repository.
+
+Seeing what you asked needs the relay to be updated too. With an older relay
+requests still work, without these details or your side of Activity.
 
 Use the Team Relay icon in the menu bar for:
 

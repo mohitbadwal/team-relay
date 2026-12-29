@@ -26,6 +26,7 @@ import (
 type RelayClient interface {
 	Heartbeat(context.Context, protocol.AgentHeartbeat) (*protocol.AgentCard, error)
 	Inbox(context.Context) (*protocol.InboxResponse, error)
+	Outbox(context.Context) (*protocol.OutboxResponse, error)
 	StreamEvents(context.Context, func(client.Event) error) error
 	GetRequest(context.Context, string) (*protocol.Request, error)
 	Decide(context.Context, string, protocol.DecisionPayload) (*protocol.MutationResponse, error)
@@ -83,6 +84,8 @@ type Service struct {
 	runCtx      context.Context
 	running     bool
 	active      map[string]context.CancelFunc
+	stopped     map[string]struct{} // Active runs the person stopped.
+	sentChanged chan struct{}
 	activeWG    sync.WaitGroup
 }
 
@@ -186,6 +189,8 @@ func NewService(config ServiceConfig) (*Service, error) {
 		interval:            config.HeartbeatInterval,
 		logger:              config.Logger,
 		active:              make(map[string]context.CancelFunc),
+		stopped:             make(map[string]struct{}),
+		sentChanged:         make(chan struct{}, 1),
 		approvalFingerprint: approvalFingerprint,
 	}, nil
 }
@@ -275,10 +280,14 @@ func (s *Service) Run(ctx context.Context) error {
 	if err := s.reconcile(runCtx); err != nil {
 		return fmt.Errorf("reconcile recipient inbox: %w", err)
 	}
-	backgroundWG.Add(1)
+	backgroundWG.Add(2)
 	go func() {
 		defer backgroundWG.Done()
 		s.heartbeatLoop(runCtx)
+	}()
+	go func() {
+		defer backgroundWG.Done()
+		s.sentLoop(runCtx)
 	}()
 
 	var backoff reconnectBackoff
@@ -929,10 +938,27 @@ func (s *Service) Deny(ctx context.Context, requestID string) error {
 	if status != protocol.StatusRejected && status != protocol.StatusExpired && status != protocol.StatusCancelled {
 		return fmt.Errorf("relay returned unexpected decision state %q", status)
 	}
+	if status == protocol.StatusRejected {
+		s.recordUnanswered(record.Notice, status)
+	}
 	if err := s.pending.Remove(requestID); err != nil {
 		return err
 	}
 	return s.mutations.Remove(requestID)
+}
+
+// recordUnanswered keeps a request that this person declined or missed.
+func (s *Service) recordUnanswered(notice protocol.RequestNotice, status protocol.RequestStatus) {
+	if strings.HasPrefix(notice.PromptPreview, protocol.ScreenInvitePrefix) {
+		return
+	}
+	s.recordActivity(notice.RequestID, true, func(entry *ActivityEntry) {
+		entry.Requester, entry.Title, entry.Context = notice.RequesterDisplayName, notice.Title, notice.Context
+		if !notice.CreatedAt.IsZero() {
+			entry.StartedAt = notice.CreatedAt
+		}
+		entry.finish(status)
+	})
 }
 
 func (s *Service) prepareDecision(notice protocol.RequestNotice, decision protocol.Decision, level ApprovalLevel, grantID string, grantPersisted bool, reply string) (mutationRecord, bool, error) {
@@ -1063,7 +1089,11 @@ func (s *Service) handleDecisionMutation(ctx context.Context, requestID string, 
 
 func (s *Service) handleEvent(event client.Event) error {
 	switch event.Type {
-	case "ready":
+	case "ready", "peer_update":
+		select {
+		case s.sentChanged <- struct{}{}:
+		default: // A read is already due.
+		}
 		return nil
 	case "peer_request":
 		var notice protocol.RequestNotice
@@ -1132,12 +1162,19 @@ func (s *Service) reconcile(ctx context.Context) error {
 		}
 		inbox.Requests[index].ResumesSession = resumes
 	}
-	if err := s.pending.Replace(inbox.Requests); err != nil {
-		return err
-	}
 	seen := make(map[string]struct{}, len(inbox.Requests))
 	for _, notice := range inbox.Requests {
 		seen[notice.RequestID] = struct{}{}
+	}
+	for _, record := range s.pending.List() {
+		if _, ok := seen[record.Notice.RequestID]; !ok && record.Notice.Status == protocol.StatusAwaitingApproval && time.Now().After(record.Notice.ExpiresAt) {
+			s.recordUnanswered(record.Notice, protocol.StatusExpired)
+		}
+	}
+	if err := s.pending.Replace(inbox.Requests); err != nil {
+		return err
+	}
+	for _, notice := range inbox.Requests {
 		if err := s.recoverOperation(ctx, notice.RequestID, notice.ConversationID, notice.Status); err != nil {
 			return err
 		}
@@ -1418,6 +1455,7 @@ func (s *Service) startExecution(requestID string, status protocol.RequestStatus
 		defer func() {
 			s.runMu.Lock()
 			delete(s.active, requestID)
+			delete(s.stopped, requestID)
 			s.runMu.Unlock()
 		}()
 		s.execute(executionCtx, requestID)
@@ -1445,7 +1483,7 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 		s.logApprovalAuthorityRefusal(requestID, err)
 		return
 	}
-	_, err := s.requireCurrentApprovedNotice(operation)
+	record, err := s.requireCurrentApprovedNotice(operation)
 	if err != nil {
 		s.logApprovedNoticeRefusal(requestID, err)
 		return
@@ -1479,7 +1517,7 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 		s.recordActivity(requestID, true, func(entry *ActivityEntry) {
 			entry.Requester, entry.Title, entry.Status = payload.RequesterDisplayName, payload.Title, protocol.StatusRunning
 			entry.StartedAt, entry.FinishedAt, entry.Error = time.Now().UTC(), nil, "" // A retry starts afresh.
-			entry.Approval = operation.ApprovalLevel
+			entry.Approval, entry.Context = operation.ApprovalLevel, record.Notice.Context
 			if operation.Reply == "" {
 				entry.Runtime, entry.WorkDir, entry.Policy = s.controller.RuntimeID(), s.workDir, string(s.controller.ConfiguredPolicy().Mode)
 			}
@@ -1563,7 +1601,7 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 		return nil
 	}))
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) && !s.wasStopped(requestID) {
 			return
 		}
 		s.submitFailure(ctx, requestID, executionClaimID, err)
@@ -1591,6 +1629,12 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 }
 
 func (s *Service) submitFailure(ctx context.Context, requestID, executionClaimID string, executionErr error) {
+	if s.wasStopped(requestID) {
+		// The run's own context has ended, but its requester is still waiting.
+		if ctx, executionErr = s.currentRunContext(), errStopped; ctx == nil {
+			return
+		}
+	}
 	diagnostic := relayruntime.SafeSummary(executionErr.Error())
 	operation, ok := s.mutations.Get(requestID)
 	if !ok || operation.ExecutionClaimID != executionClaimID {

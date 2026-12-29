@@ -119,13 +119,14 @@ func TestSessionIsToldOnceWhenRequestEnds(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			service, _, told := newWakeService(status(protocol.StatusAwaitingApproval), statusReply{err: errors.New("network")}, status(protocol.StatusRunning), testCase.last)
+			service, relay, told := newWakeService(status(protocol.StatusAwaitingApproval))
 			sent := ask(t, service)
 			if sent.Notice == "" || sent.RequestID != "req_1" || sent.Status != protocol.StatusAwaitingApproval {
 				t.Fatalf("sent = %#v", sent)
 			}
 			// A retry with the same key returns the same request.
 			ask(t, service)
+			relay.set(statusReply{err: errors.New("network")}, status(protocol.StatusRunning), testCase.last)
 			text := waitTold(t, told)
 			if !strings.Contains(text, testCase.want) || !strings.Contains(text, `"Review" (req_1)`) || !strings.Contains(text, "not typed by the user") {
 				t.Fatalf("message = %q", text)

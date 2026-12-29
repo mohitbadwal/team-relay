@@ -184,6 +184,15 @@ func (c *Client) Inbox(ctx context.Context) (*protocol.InboxResponse, error) {
 	return &out, nil
 }
 
+// Outbox lists what this device asked. An older relay answers 404.
+func (c *Client) Outbox(ctx context.Context) (*protocol.OutboxResponse, error) {
+	var out protocol.OutboxResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/v1/outbox", nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) CreateRequest(ctx context.Context, request protocol.CreateRequest) (*protocol.MutationResponse, error) {
 	var out protocol.MutationResponse
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/peer-requests", nil, request, &out); err != nil {
