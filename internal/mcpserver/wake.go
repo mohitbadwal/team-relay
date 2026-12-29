@@ -187,8 +187,10 @@ func callingSession(call mcp.CallToolRequest) wakeFunc {
 		return wakeCodex(executable, threadID)
 	}
 	socket, token := os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"), os.Getenv("CLAUDE_CODE_MESSAGING_TOKEN")
-	// "sdk-cli" is claude -p, which exits after its turn.
-	if os.Getenv("CLAUDE_CODE_ENTRYPOINT") != "cli" || socket == "" || token == "" {
+	// Only programs known to keep the session open between turns. "sdk-cli" is
+	// claude -p, which exits after its turn.
+	entrypoint := os.Getenv("CLAUDE_CODE_ENTRYPOINT")
+	if (entrypoint != "cli" && entrypoint != "t3-code") || socket == "" || token == "" {
 		return nil
 	}
 	if info, err := os.Stat(socket); err != nil || info.Mode()&os.ModeSocket == 0 {
