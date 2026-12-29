@@ -182,6 +182,9 @@ if [ "$admin" -eq 1 ]; then
   exit 0
 fi
 
+# Skills of an earlier version, unless their owner edited them. The app says so.
+"$prefix/team-relay$suffix" app --service-config "$relay_conf_file" update-skills >/dev/null 2>&1 || :
+
 if [ "$goos" = darwin ] && [ "$headless" -eq 0 ]; then
   sh "$script_dir/scripts/build-macos-app.sh" "$prefix" "$relay_conf_file"
   if [ "$no_open" -eq 0 ]; then

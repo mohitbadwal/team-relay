@@ -171,6 +171,11 @@ private struct AgentSettings: View {
         }
         .onAppear { chosen = agent.permission }.onChange(of: agent) { chosen = $0.permission }
         Section {
+            if model.ownSkills {
+                LabeledContent { Button("Use the new ones") { model.app.updateSkills(replacing: true) } } label: {
+                    Text("You changed Team Relay’s instructions for your agent"); Text("So they were not updated, and new features may be missing in your chats. The new ones replace yours; a copy of yours is kept beside them.")
+                }
+            }
             LabeledContent {
                 if model.settingUp { ProgressView().controlSize(.small) }
                 Button("Finish or repair setup") { model.app.finishSetup() }.disabled(model.settingUp || agent.runtime == "external")
@@ -279,6 +284,17 @@ extension RelayApp {
         }
     }
     func finishSetup() { setUp(["finish"]) {} }
+    // After an update of the app, chats need its instructions too.
+    func updateSkills(replacing: Bool = false) {
+        call([replacing ? "replace-skills" : "update-skills"]) { result in
+            guard case .success(let value) = result, let found = value as? [String: Any] else {
+                if replacing, case .failure(let error) = result { self.showError(error.localizedDescription) }
+                return
+            }
+            self.model.set(\.ownSkills, found["edited"] as? Bool ?? false)
+            if found["updated"] as? Bool == true, self.model.notice == nil { self.model.notice = Notice(title: "Your agent has new Team Relay instructions", detail: "Start new chats to use them.") }
+        }
+    }
 
     private func setUp(_ action: [String], input: [String: Any]? = nil, done: @escaping () -> Void) {
         guard !setupBusy else { return }

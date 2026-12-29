@@ -156,6 +156,7 @@ final class AppModel: ObservableObject {
     @Published var agent = AgentInfo()
     @Published var runtimes: [String] = [] // Agents installed on this Mac.
     @Published var settingUp = false
+    @Published var ownSkills = false // Edited by this person, so an update left them.
     @Published var startProblem: String?
     @Published var grants: [Grant]? // Nil while they cannot be read.
     @Published var report: Notice? // The log or the setup check.

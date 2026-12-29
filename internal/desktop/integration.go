@@ -19,8 +19,6 @@ import (
 	"github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	relayruntime "github.com/mohitbadwal/team-relay/internal/runtime"
-
-	"github.com/mohitbadwal/team-relay/skills"
 )
 
 const mcpName = "team-relay"
@@ -232,55 +230,4 @@ func (b *diagnosticBuffer) summary() string {
 	b.Lock()
 	defer b.Unlock()
 	return relayruntime.SafeSummary(string(b.data))
-}
-
-func installSkills(id string) error {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	root := filepath.Join(home, ".claude", "skills")
-	if id == "codex" {
-		root = filepath.Join(home, ".codex", "skills")
-		if configured := os.Getenv("CODEX_HOME"); configured != "" {
-			root = filepath.Join(configured, "skills")
-		}
-	} else if configured := os.Getenv("CLAUDE_CONFIG_DIR"); configured != "" {
-		root = filepath.Join(configured, "skills")
-	}
-	for _, role := range []string{"requester", "recipient"} {
-		dir := filepath.Join(root, "team-relay-"+role)
-		if info, err := os.Lstat(dir); err == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
-			return errors.New("a Team Relay skill directory is a symlink or non-directory; it was left untouched")
-		}
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return err
-		}
-		path := filepath.Join(dir, "SKILL.md")
-		if info, err := os.Lstat(path); err == nil {
-			if !info.Mode().IsRegular() || info.Size() == 0 {
-				return errors.New("an existing Team Relay skill is empty or not a regular file; it was left untouched")
-			}
-			continue // Preserve customized instructions; no opt-in prompt.
-		} else if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		payload, err := skills.Files.ReadFile(role + "/SKILL.md")
-		if err != nil {
-			return err
-		}
-		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
-		if err != nil {
-			return err
-		}
-		_, writeErr := file.Write(payload)
-		closeErr := file.Close()
-		if writeErr != nil {
-			return writeErr
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-	}
-	return nil
 }

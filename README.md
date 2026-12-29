@@ -84,6 +84,10 @@ repair setup**; you do not need another invitation. It preserves other MCPs,
 customized skills, and existing enrollment. A conflicting `team-relay` entry
 from a different installation is reported, never silently overwritten.
 
+An update also updates the installed skills, so start new chats afterwards. A
+skill you edited stays as it is; **Settings > Agent** then offers the new one and
+keeps yours beside it as `SKILL.md.yours`.
+
 After setup, the Team Relay window shows your teammates, anything waiting for you,
 and what is being shared. The list shows what you asked and what teammates
 asked you: what needs you, what is waiting or being worked on now, and earlier
@@ -374,10 +378,7 @@ requester with `answered_by_person: true`. An agent's answer never has that
 mark. The teammate must be online when it is sent; it then waits 24 hours by
 default.
 
-Update the relay before the clients: an older relay rejects these fields. The
-installer keeps existing skill files, so remove the installed
-`team-relay-requester` and `team-relay-recipient` skills and run **Finish or
-repair setup** in Settings to get the new instructions.
+Update the relay before the clients: an older relay rejects these fields.
 
 ### Hearing back
 
