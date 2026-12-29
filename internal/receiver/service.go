@@ -84,7 +84,6 @@ type Service struct {
 	runCtx      context.Context
 	running     bool
 	active      map[string]context.CancelFunc
-	stopped     map[string]struct{} // Active runs the person stopped.
 	sentChanged chan struct{}
 	activeWG    sync.WaitGroup
 }
@@ -189,7 +188,6 @@ func NewService(config ServiceConfig) (*Service, error) {
 		interval:            config.HeartbeatInterval,
 		logger:              config.Logger,
 		active:              make(map[string]context.CancelFunc),
-		stopped:             make(map[string]struct{}),
 		sentChanged:         make(chan struct{}, 1),
 		approvalFingerprint: approvalFingerprint,
 	}, nil
@@ -1455,7 +1453,6 @@ func (s *Service) startExecution(requestID string, status protocol.RequestStatus
 		defer func() {
 			s.runMu.Lock()
 			delete(s.active, requestID)
-			delete(s.stopped, requestID)
 			s.runMu.Unlock()
 		}()
 		s.execute(executionCtx, requestID)
@@ -1560,6 +1557,10 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 		return
 	}
 	_ = s.pending.UpdateStatus(requestID, protocol.StatusRunning)
+	if operation.Stopped { // The relay accepts a result only once it is running.
+		s.submitFailure(ctx, requestID, executionClaimID, errStopped)
+		return
+	}
 
 	var sandbox *artifact.Sandbox
 	if s.artifacts != nil {
@@ -1623,7 +1624,9 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 		s.logger.Warn("recipient result contained credential-shaped text and was redacted", "request_id", requestID)
 	}
 	resultPayload := protocol.ResultPayload{ExecutionClaimID: executionClaimID, State: protocol.StatusCompleted, Answer: answer, ResultFiles: resultFiles}
-	if err := s.prepareAndSubmitResult(ctx, operation, resultPayload); err != nil {
+	if err := s.prepareAndSubmitResult(ctx, operation, resultPayload); errors.Is(err, errStopped) {
+		s.submitFailure(ctx, requestID, executionClaimID, err)
+	} else if err != nil {
 		s.logger.Error("submit runtime result failed", "request_id", requestID, "error", relayruntime.SafeSummary(err.Error()))
 	}
 }
@@ -1658,6 +1661,9 @@ func (s *Service) prepareAndSubmitResult(ctx context.Context, operation mutation
 		}
 		switch current.Phase {
 		case mutationRuntimeStarted:
+			if current.Stopped && resultCopy.State == protocol.StatusCompleted {
+				return errStopped // It finished as the person stopped it.
+			}
 			current.Phase = mutationResultPrepared
 			current.Result = &resultCopy
 			return nil

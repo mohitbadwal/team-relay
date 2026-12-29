@@ -2,6 +2,9 @@ package receiver
 
 import (
 	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,6 +141,134 @@ func TestStopEndsTheRunAndTellsTheRequester(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 	waitForMutationRemoval(t, service, "req_1")
+}
+
+// startStopTest allows req_1 with a relay whose first "running" call fails and
+// calls during, as when the network drops.
+func startStopTest(t *testing.T, adapter *fakeAdapter, during func(*Service)) (*Service, *fakeRelayClient, func()) {
+	t.Helper()
+	payload := personPayload("req_1")
+	payload.RequestedAccess = nil
+	relay := &fakeRelayClient{heartbeat: make(chan struct{}, 1), submitted: make(chan protocol.ResultPayload, 1), payload: payload}
+	service, stop := startPersonTest(t, relay, adapter, t.TempDir()+"/state")
+	failed := make(chan struct{})
+	var once sync.Once
+	relay.markRunning = func(id, _ string) (*protocol.MutationResponse, error) {
+		err := error(nil)
+		once.Do(func() {
+			during(service)
+			err = errors.New("network down")
+			close(failed)
+		})
+		return &protocol.MutationResponse{RequestID: id, Status: protocol.StatusRunning}, err
+	}
+	if err := service.handleEvent(peerRequestEvent(t, executionNotice(payload, protocol.StatusAwaitingApproval))); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.AllowOnce(context.Background(), "req_1"); err != nil {
+		t.Fatal(err)
+	}
+	<-failed
+	for deadline := time.Now().Add(5 * time.Second); service.hasActiveRequest("req_1"); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the first try did not end")
+		}
+	}
+	relay.mu.Lock()
+	relay.inbox.Requests = []protocol.RequestNotice{executionNotice(payload, protocol.StatusAccepted)}
+	relay.mu.Unlock()
+	return service, relay, stop
+}
+
+func TestStopBeforeTheAgentStartsIsKeptForTheRetry(t *testing.T) {
+	policy, _ := relayruntime.DefaultPolicy(relayruntime.PolicyReadOnly)
+	var ran atomic.Int32
+	service, relay, stop := startStopTest(t, &fakeAdapter{policy: policy, onRun: func() { ran.Add(1) }}, func(service *Service) {
+		if err := service.Stop("req_1"); err != nil {
+			t.Errorf("stop: %v", err)
+		}
+	})
+	defer stop()
+	if err := service.reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if result := awaitResult(t, relay); result.State != protocol.StatusFailed || result.Error != errStopped.Error() {
+		t.Fatalf("result = %+v", result)
+	}
+	waitForMutationRemoval(t, service, "req_1")
+	if ran.Load() != 0 {
+		t.Fatal("the agent ran after it was stopped")
+	}
+}
+
+func TestStopAsTheAgentFinishesKeepsItsAnswer(t *testing.T) {
+	policy, _ := relayruntime.DefaultPolicy(relayruntime.PolicyReadOnly)
+	service, relay, stop := startStopTest(t, &fakeAdapter{policy: policy}, func(*Service) {})
+	defer stop()
+	// The person's stop is saved after the agent's last word, before its result.
+	if _, err := service.mutations.Update("req_1", func(run *mutationRecord) error {
+		run.Phase, run.Stopped = mutationRuntimeStarted, true
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, _ := service.mutations.Get("req_1")
+	result := protocol.ResultPayload{ExecutionClaimID: run.ExecutionClaimID, State: protocol.StatusCompleted, Answer: "Yes"}
+	if err := service.prepareAndSubmitResult(context.Background(), run, result); !errors.Is(err, errStopped) {
+		t.Fatalf("a stopped run's answer was accepted: %v", err)
+	}
+	service.submitFailure(context.Background(), "req_1", run.ExecutionClaimID, errStopped)
+	if sent := awaitResult(t, relay); sent.State != protocol.StatusFailed || sent.Answer != "" {
+		t.Fatalf("result = %+v", sent)
+	}
+	if err := service.Stop("req_1"); !errors.Is(err, errNotRunning) {
+		t.Fatalf("stopped a finished run: %v", err)
+	}
+}
+
+func TestASentRequestTheRelayForgotIsClosed(t *testing.T) {
+	dir := t.TempDir() + "/state"
+	policy, _ := relayruntime.DefaultPolicy(relayruntime.PolicyReadOnly)
+	created := time.Now().Add(-8 * 24 * time.Hour)
+	relay := &fakeRelayClient{heartbeat: make(chan struct{}, 1)}
+	for id, status := range map[string]protocol.RequestStatus{"waiting": protocol.StatusAwaitingApproval, "working": protocol.StatusRunning, "old": protocol.StatusRunning, "unknown": protocol.StatusRunning} {
+		relay.outbox = append(relay.outbox, protocol.Request{RequestID: id, Status: status, Version: 1, CreatedAt: created})
+	}
+	relay.getRequest = func(id string) (*protocol.Request, error) {
+		switch id {
+		case "old": // Past the newest hundred, but still kept.
+			return &protocol.Request{RequestID: id, Status: protocol.StatusCompleted, Version: 2, Answer: "Yes", CreatedAt: created, UpdatedAt: created}, nil
+		case "unknown":
+			return nil, errors.New("network down")
+		}
+		return nil, &client.Error{StatusCode: 404}
+	}
+	service, stop := startPersonTest(t, relay, &fakeAdapter{policy: policy}, dir)
+	defer stop()
+	waitActivity(t, dir, "sent", func(e []ActivityEntry) bool { return len(e) == 4 })
+	relay.mu.Lock()
+	relay.outbox = nil
+	relay.mu.Unlock()
+	if err := service.syncSent(context.Background()); err == nil {
+		t.Fatal("a failed read was not reported")
+	}
+	entries, _ := ReadActivity(dir)
+	got := map[string]ActivityEntry{}
+	for _, entry := range entries {
+		got[entry.RequestID] = entry
+	}
+	if got["waiting"].Status != protocol.StatusExpired || got["working"].Status != protocol.StatusFailed || got["working"].Error == "" || got["old"].Answer != "Yes" {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if got["unknown"].FinishedAt != nil {
+		t.Fatal("a failed read closed a request that may still be running")
+	}
+	if err := service.RemoveActivityEntries([]string{"waiting", "working"}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, _ = ReadActivity(dir); len(entries) != 2 {
+		t.Fatalf("they cannot be cleared: %+v", entries)
+	}
 }
 
 func TestDeclinedAndMissedRequestsStayInActivity(t *testing.T) {
