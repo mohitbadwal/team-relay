@@ -83,8 +83,11 @@ teammate's computer.
 - Requests this device ran, answered, declined, missed or sent are kept in
   `activity.json` in the private receiver state directory: the other person,
   title, answer, request details and, for its own runs, the session ID; never the
-  prompt. It holds about 200 entries for 30 days, longer only while one is open or
-  unread. The relay does not receive it. Clearing an entry erases its text here,
+  prompt. While an agent works here, it also holds the last 30 steps: what the
+  agent said and the commands, files or addresses it used, each cut short and with
+  known credentials removed. They go when there is an answer and stay when the run
+  failed or was stopped. It holds about 200 entries for 30 days, longer only while
+  one is open or unread. The relay does not receive it. Clearing an entry erases its text here,
   not the relay's copy (kept up to seven days) or the other person's.
 - A request's `context` (project, branch, subject, app) is written by the
   requester's client and shown to the recipient. It is a claim, not proof, and
@@ -283,6 +286,11 @@ relay both people trust. There is no code for the two people to compare yet.
 - Local approval currently uses the CLI/control endpoint. There is no packaged
   tray, system-notification approval UI, native service installer, auto-updater,
   signed binary release, or release SBOM yet.
+- The macOS installer signs the app with a certificate it creates on that Mac,
+  so that Screen Recording stays allowed across updates. It proves nothing to
+  others. Its key is in its own keychain, which any program running as the same
+  user can open: such a program could sign itself as Team Relay and use a
+  permission given to it.
 - A request whose durable `runtime_started` boundary was reached before a crash
   is not automatically reclaimed or rerun. Manual resolution is required; this
   avoids duplicate tool effects but can strand a request in `running`. The same

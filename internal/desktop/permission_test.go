@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/mohitbadwal/team-relay/internal/auth"
@@ -188,16 +190,51 @@ func TestCustomPermissionsStayInTheConfigFile(t *testing.T) {
 	}
 }
 
+// slowReceiver answers like the receiver on a computer that is busy with
+// something else.
+func slowReceiver(t *testing.T, a *app, status *int) {
+	t.Helper()
+	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(1500 * time.Millisecond)
+		w.WriteHeader(*status)
+	}))
+	t.Cleanup(control.Close)
+	a.settings.ControlAddress = strings.TrimPrefix(control.URL, "http://")
+	if err := privatefs.WriteNewFile(filepath.Join(a.settings.StateDir, "control.token"), []byte("local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBusyComputerIsNotDisconnected(t *testing.T) {
+	state := filepath.Join(t.TempDir(), "state")
+	if err := privatefs.EnsureDirectory(state); err != nil {
+		t.Fatal(err)
+	}
+	a, status := app{settings: lifecycle.ReceiverSettings{StateDir: state}}, http.StatusOK
+	slowReceiver(t, &a, &status)
+	if !a.healthy(context.Background()) {
+		t.Fatal("a receiver that answers slowly is still running")
+	}
+	status = http.StatusServiceUnavailable
+	if a.healthy(context.Background()) {
+		t.Fatal("a receiver that reports a problem is not healthy")
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.settings.ControlAddress = listener.Addr().String()
+	_ = listener.Close()
+	if started := time.Now(); a.healthy(context.Background()) || time.Since(started) > 5*time.Second {
+		t.Fatalf("a stopped receiver has to show at once, took %s", time.Since(started))
+	}
+}
+
 func TestPermissionStaysWhileATeammateRequestRuns(t *testing.T) {
 	t.Setenv("PERMISSION_TEST_DOCTOR", "ok")
 	p := startPermissionTest(t, "claude-code", "read_only", func(next http.Handler) http.Handler { return next })
 	status := http.StatusLocked
-	control := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
-	t.Cleanup(control.Close)
-	p.app.settings.ControlAddress = strings.TrimPrefix(control.URL, "http://")
-	if err := privatefs.WriteNewFile(filepath.Join(p.app.settings.StateDir, "control.token"), []byte("local"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	slowReceiver(t, &p.app, &status) // A run keeps the computer busy.
 	if err := p.app.savePermission(context.Background(), "guarded_write"); err == nil || !strings.Contains(err.Error(), "working on a teammate") {
 		t.Fatalf("error = %v", err)
 	}

@@ -55,9 +55,10 @@ struct Activity: Identifiable, Equatable {
     let sent: Bool, unread: Bool, forPerson: Bool, about: String
     // The requester here is the person on the other side: who asked, or who was asked.
     let id: String, requester: String, title: String, status: String, byPerson: Bool, approval: String, folder: String, policy: String, runtime: String, session: String, answer: String, error: String
-    let started: Date, finished: Date?
+    let started: Date, finished: Date?, steps: [Step]
 
     init?(_ value: [String: Any]) {
+        steps = Step.list(value["steps"])
         func text(_ key: String) -> String { value[key] as? String ?? "" }
         guard let started = goDate(text("started_at")), !text("request_id").isEmpty else { return nil }
         id = text("request_id"); title = text("title"); status = text("status")
@@ -136,6 +137,8 @@ final class AppModel: ObservableObject {
     @Published var report: Notice? // The log or the setup check.
     @Published var notificationsOff = false
     @Published var proposals: [String: Proposal] = [:]
+    @Published var unreadable: [String: String] = [:] // Why a whole request could not be loaded.
+    @Published var drafts: [String: String] = [:] // Replies being written.
     @Published var decided: [String: Incoming] = [:] // Until the receiver lists them.
     @Published var activity: [Activity] = []
     unowned let app: RelayApp
@@ -375,24 +378,33 @@ private struct ApprovePane: View {
     let item: Incoming
     @State private var level = "ask_always"
     @State private var replying: Bool
-    @State private var reply = ""
     @State private var ownChat = false
     @State private var chat = ""
-    init(model: AppModel, item: Incoming) { self.model = model; self.item = item; _replying = State(initialValue: item.forPerson) }
+    init(model: AppModel, item: Incoming) { self.model = model; self.item = item; _replying = State(initialValue: item.forPerson || model.drafts[item.id]?.isEmpty == false) }
 
     private var proposal: Proposal? { model.proposals[item.id] }
+    private var reply: String { model.drafts[item.id] ?? "" }
     private var readOnly: Bool { model.agent.permission == "read_only" || item.readsOnly }
     private var mayEdit: Bool { !readOnly && model.agent.permission == "guarded_write" }
     private var chatID: String? { UUID(uuidString: chat.trimmingCharacters(in: .whitespaces))?.uuidString.lowercased() }
 
     var body: some View {
         Pane(title: item.title, detail: item.forPerson ? "\(item.name) sent this to you" : "\(item.name) wants to ask your agent") {
-            Quote(text: proposal?.prompt ?? item.preview, person: item.name)
+            Quote(text: proposal?.prompt ?? item.preview + (item.preview.utf8.count < 240 ? "" : "…"), person: item.name)
+            // The preview is cut short, so nobody may allow it unread.
+            if proposal == nil && !model.busy {
+                if let problem = model.unreadable[item.id] {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 1) { Text("This is only the start of the request").fontWeight(.semibold); Text("The rest could not be loaded, so you can’t allow it yet. \(problem)").foregroundStyle(.secondary).textSelection(.enabled) }
+                        Button("Try again") { model.app.loadRequest(item.id) }
+                    }
+                } else { ProgressView("Loading the whole request…").controlSize(.small) }
+            }
             Facts(facts: item.facts + [("Files", (proposal?.files ?? []).joined(separator: "\n")), ("Asks for", (proposal?.access ?? []).joined(separator: "\n"))])
             if replying {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Your reply").fontWeight(.semibold)
-                    TextEditor(text: $reply).font(.body).frame(height: 110).padding(4).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary)).accessibilityLabel("Your reply")
+                    TextEditor(text: Binding(get: { reply }, set: { model.drafts[item.id] = $0 })).font(.body).frame(height: 110).padding(4).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary)).accessibilityLabel("Your reply")
                     Text("Your agent does not run. \(item.name) sees that you wrote this yourself.").foregroundStyle(.secondary)
                 }
             } else {
@@ -430,7 +442,7 @@ private struct ApprovePane: View {
                     } else {
                         // Never plain Return: this may open while someone types.
                         Button(ownChat || !level.hasSuffix("always") || level == "ask_always" ? "Allow" : "Always allow") { model.app.decide(item.id, ["approve", item.id, ownChat ? "ask_always" : level] + (ownChat ? [chatID ?? ""] : [])) }
-                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(model.busy || ownChat && chatID == nil).help("Command-Return")
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(model.busy || proposal == nil || ownChat && chatID == nil).help("Command-Return")
                     }
                 }
             }
@@ -485,6 +497,7 @@ private struct ActivityPane: View {
             Facts(facts: [("About", item.about)] + (item.sent || item.folder.isEmpty ? [] : [("Folder", shortPath(item.folder)), ("Access", item.policy == "read_only" ? "Read-only" : "Could change files and run commands")]))
             if !item.error.isEmpty { Text(verbatim: item.error).textSelection(.enabled) }
             else if !item.answer.isEmpty { Text(formatted(item.answer)).lineSpacing(2).textSelection(.enabled) }
+            StepsView(steps: item.steps, live: item.working)
         } footer: {
             HStack {
                 if item.finished == nil {
@@ -921,9 +934,17 @@ extension RelayApp {
         model.choosing = nil
         guard case .request(let id) = model.place else { return }
         readOpen()
+        loadRequest(id)
+    }
+    func loadRequest(_ id: String) {
         guard model.proposals[id] == nil, pending.contains(where: { $0["request_id"] as? String == id }) else { return }
+        model.unreadable[id] = nil
         call(["inspect", id]) { result in
-            guard case .success(let value) = result, let proposal = value as? [String: Any], let prompt = proposal["prompt"] as? String else { return }
+            guard case .success(let value) = result, let proposal = value as? [String: Any], let prompt = proposal["prompt"] as? String else {
+                if case .failure(let error) = result { self.model.unreadable[id] = error.localizedDescription } else { self.model.unreadable[id] = "The answer could not be read." }
+                return
+            }
+            self.model.unreadable[id] = nil
             self.model.proposals[id] = Proposal(prompt: prompt, files: (proposal["attachments"] as? [[String: Any]] ?? []).map { $0["name"] as? String ?? "File" },
                 access: (proposal["requested_access"] as? [[String: Any]] ?? []).map { "\($0["workspace_alias"] as? String ?? "Workspace"): \(["read_only": "read only", "guarded_write": "edit and run commands"][$0["mode"] as? String ?? ""] ?? "your rules")" })
         }
@@ -1038,10 +1059,16 @@ extension RelayApp {
 
     // The request keeps its place in the window while the receiver acts on it.
     func decide(_ id: String, _ action: [String], input: [String: Any]? = nil) {
-        guard let item = model.incoming.first(where: { $0.id == id }) else { return }
-        model.decided[id] = item; pending.removeAll { $0["request_id"] as? String == id }; rebuildMenu()
+        guard let item = model.incoming.first(where: { $0.id == id }), let index = pending.firstIndex(where: { $0["request_id"] as? String == id }) else { return }
+        let notice = pending.remove(at: index)
+        model.decided[id] = item; rebuildMenu()
+        if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id]) }
         call(action, input: input) { result in
-            if case .failure(let error) = result { self.model.decided[id] = nil; self.showError(error.localizedDescription) }
+            if case .failure(let error) = result {
+                // Back in the list now: while an agent runs, it cannot be read again.
+                if !self.pending.contains(where: { $0["request_id"] as? String == id }) { self.pending.insert(notice, at: min(index, self.pending.count)) }
+                self.model.decided[id] = nil; self.rebuildMenu(); self.showError(error.localizedDescription)
+            } else { self.model.drafts[id] = nil }
             self.refresh(); self.loadActivity()
             DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.model.decided[id] = nil }
         }

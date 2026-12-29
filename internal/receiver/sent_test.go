@@ -2,7 +2,9 @@ package receiver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -141,6 +143,76 @@ func TestStopEndsTheRunAndTellsTheRequester(t *testing.T) {
 		t.Fatalf("result = %+v", result)
 	}
 	waitForMutationRemoval(t, service, "req_1")
+}
+
+func TestStepsShowWhileTheAgentWorksAndStayOnlyWithoutAnAnswer(t *testing.T) {
+	policy, _ := relayruntime.DefaultPolicy(relayruntime.PolicyReadOnly)
+	events := []relayruntime.Event{{Type: relayruntime.EventStarting, Summary: "Starting"}}
+	for range maxActivitySteps {
+		events = append(events, relayruntime.Event{Type: relayruntime.EventToolStarted, Detail: "Read a.go"})
+	}
+	events = append(events,
+		relayruntime.Event{Type: relayruntime.EventProgress, Detail: "Now the tests.\nThey are slow."},
+		relayruntime.Event{Type: relayruntime.EventToolStarted, Detail: "Run TOKEN=private-value go test"})
+	for name, finish := range map[string]func(*Service, chan struct{}) error{
+		"stopped":  func(service *Service, _ chan struct{}) error { return service.Stop("req_1") },
+		"answered": func(_ *Service, gate chan struct{}) error { close(gate); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, gate := t.TempDir()+"/state", make(chan struct{})
+			payload := personPayload("req_1")
+			payload.RequestedAccess = nil
+			relay := &fakeRelayClient{heartbeat: make(chan struct{}, 1), submitted: make(chan protocol.ResultPayload, 1), payload: payload}
+			adapter := &fakeAdapter{policy: policy, runGate: gate, events: events, eventsSent: make(chan struct{}), result: relayruntime.RunResult{FinalText: "Done"}}
+			service, stop := startPersonTest(t, relay, adapter, dir)
+			defer stop()
+			if err := service.handleEvent(peerRequestEvent(t, executionNotice(payload, protocol.StatusAwaitingApproval))); err != nil {
+				t.Fatal(err)
+			}
+			if err := service.AllowOnce(context.Background(), "req_1"); err != nil {
+				t.Fatal(err)
+			}
+			steps := func() []ActivityStep {
+				entries, err := ReadActivity(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) == 0 {
+					return nil
+				}
+				return entries[0].Steps
+			}
+			check := func(when string) {
+				t.Helper()
+				got := steps()
+				if len(got) != maxActivitySteps || got[len(got)-2].Text != "Now the tests. They are slow." || !got[len(got)-2].Said {
+					t.Fatalf("%s: %d steps: %+v", when, len(got), got)
+				}
+				if last := got[len(got)-1]; last.Said || last.At.IsZero() || !strings.Contains(last.Text, "go test") || strings.Contains(last.Text, "private-value") {
+					t.Fatalf("%s: last step = %+v", when, last)
+				}
+			}
+			select {
+			case <-adapter.eventsSent:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the agent did not start")
+			}
+			check("working")
+			if err := finish(service, gate); err != nil {
+				t.Fatal(err)
+			}
+			result := awaitResult(t, relay)
+			waitForMutationRemoval(t, service, "req_1")
+			if name == "stopped" {
+				check("stopped")
+			} else if left := steps(); len(left) != 0 {
+				t.Fatalf("steps stay beside the answer: %+v", left)
+			}
+			if sent, _ := json.Marshal(result); strings.Contains(string(sent), "go test") || strings.Contains(string(sent), "Now the tests") {
+				t.Fatalf("a step was sent to the relay: %s", sent)
+			}
+		})
+	}
 }
 
 // startStopTest allows req_1 with a relay whose first "running" call fails and

@@ -27,12 +27,19 @@ type RelayConfig struct {
 	TokenFile string `yaml:"token_file"`
 }
 
+// DefaultRuntimeSecs ends a request whose agent got stuck, because it keeps all
+// others waiting. Real work, such as a review with test runs, takes a while.
+const DefaultRuntimeSecs = 2 * 60 * 60
+
+// formerRuntimeSecs was written into every config by setup, so nobody chose it.
+const formerRuntimeSecs = 900
+
 type ReceiverConfig struct {
 	DisplayName   string `yaml:"display_name,omitempty"`
 	DeviceName    string `yaml:"device_name,omitempty"`
 	Profile       string `yaml:"profile"`
 	MaxConcurrent int    `yaml:"max_concurrent"`
-	RuntimeSecs   int    `yaml:"runtime_seconds"`
+	RuntimeSecs   int    `yaml:"runtime_seconds,omitempty"`
 }
 
 type ReceiverProfile struct {
@@ -187,8 +194,8 @@ func (c *Config) normalize() error {
 	if c.Receiver.MaxConcurrent <= 0 {
 		c.Receiver.MaxConcurrent = 1
 	}
-	if c.Receiver.RuntimeSecs <= 0 {
-		c.Receiver.RuntimeSecs = 900
+	if c.Receiver.RuntimeSecs <= 0 || c.Receiver.RuntimeSecs == formerRuntimeSecs {
+		c.Receiver.RuntimeSecs = DefaultRuntimeSecs
 	}
 	for alias, root := range c.Workspaces {
 		if strings.TrimSpace(alias) == "" || strings.ContainsAny(alias, "/\\") {

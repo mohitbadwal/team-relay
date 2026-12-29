@@ -79,7 +79,9 @@ from a different installation is reported, never silently overwritten.
 After setup, the Team Relay window shows your teammates, anything waiting for you,
 and what is being shared. The list shows what you asked and what teammates
 asked you: what needs you, what is waiting or being worked on now, and earlier
-answers. You are notified when an answer arrives. Entries stay on this Mac for 30
+answers. While your agent works for a teammate, you see there what it says and
+which commands and files it uses; the teammate does not. You are notified when an
+answer arrives. Entries stay on this Mac for 30
 days, or until you clear them; answers you have not read stay longer. Closing the
 window leaves the app in the Dock and menu bar.
 
@@ -293,6 +295,10 @@ Revoking a grant writes a durable tombstone, so crash recovery cannot silently
 recreate it. Revocation stops future matches; it does not retract an
 `allow_once` decision already durably prepared for one specific request.
 
+One request may run for two hours. Then its agent is stopped, so that a stuck one
+does not block the others. To change this, set `runtime_seconds` under `receiver`
+in `config.yaml` and restart the connection.
+
 ## Answer from the session that did the work
 
 By default a request runs in a fresh session, which does not know what you did
@@ -342,10 +348,11 @@ the request is answered, rejected, expired or cancelled, Team Relay tells the
 session that sent it, and the agent wakes up and reads the result. This needs no
 hook or setting, and works with an older relay.
 
-It works in an open Claude Code terminal session and in Codex, on macOS and
-Linux. Everywhere else, including one-shot runs such as `claude -p` and `codex
-exec`, the agent checks for the answer as before. Keep the session open: once it
-is closed there is nothing to wake, but the agent can still read the answer later.
+It works in an open Claude Code session in the terminal or T3 Code, and in Codex,
+on macOS and Linux. Everywhere else, including one-shot runs such as `claude -p`
+and `codex exec`, the agent checks for the answer as before. Keep the session
+open: once it is closed there is nothing to wake, but the agent can still read the
+answer later.
 Setting Claude Code's `crossSessionInbound` to `hold` or `refuse` also stops these
 messages.
 
@@ -378,8 +385,9 @@ up to 8 Mbit/s in and out of the server, usually much less, and ends after two
 hours or 8 GiB.
 
 There is one viewer per share and no audio. macOS asks once for Screen Recording
-on the sharing Mac and Local Network on both. The app is ad-hoc signed, so macOS
-may ask again after you rebuild it.
+on the sharing Mac and Local Network on both. The installer signs the app with a
+certificate it makes once and keeps on your Mac, so that Screen Recording stays
+allowed after an update.
 
 ## Receiver permission profiles
 
@@ -390,9 +398,11 @@ may ask again after you rebuild it.
   running Codex under a `read_only` profile it cannot fully honor.
 - `guarded_write` — **Auto** in the app and the default for new setups. Enables
   normal editing and tools for recipient-selected directories, without asking for
-  each step. `rm`, `unlink`, `find … -delete`, `git reset --hard`, `sudo` and
-  similar commands are blocked; add your own with `denied_commands`, where `*`
-  stands for anything. A script can still delete files. Command-pattern and
+  each step, including pushes, comments, reviews and approvals a request asks
+  for, under your accounts. `rm`, `unlink`, `find … -delete`, `git reset --hard`,
+  forced pushes, `sudo`, `shutdown` and similar commands are blocked; add your
+  own with `denied_commands`, where `*` stands for anything. A script can still
+  delete files. Command-pattern and
   nested-relay denial are best-effort where a provider CLI has no stronger
   primitive. Claude Code may inherit its frozen, filtered MCP set. Current Codex
   recipient runs must keep MCP inheritance off.

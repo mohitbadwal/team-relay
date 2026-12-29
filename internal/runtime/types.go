@@ -151,6 +151,10 @@ type Event struct {
 	Tool    string      `json:"tool,omitempty"`
 	Session *SessionRef `json:"session,omitempty"`
 	Usage   *Usage      `json:"usage,omitempty"`
+	// Detail is what the agent said, or what a tool was used for, shortened and
+	// with known credentials removed. It is only for the person at this machine,
+	// so it is never encoded or logged with the event.
+	Detail string `json:"-"`
 }
 
 type EventSink interface {

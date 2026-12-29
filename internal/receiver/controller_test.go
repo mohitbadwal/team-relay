@@ -24,6 +24,8 @@ type fakeAdapter struct {
 	runGate      chan struct{}
 	onRun        func()
 	onRequest    func(relayruntime.RunRequest)
+	events       []relayruntime.Event // Sent before runGate.
+	eventsSent   chan struct{}        // Closed then, when set.
 }
 
 func (f *fakeAdapter) ID() string                            { return "fake" }
@@ -76,7 +78,15 @@ func TestControllerProbeRejectsUnsupportedConfiguredPolicy(t *testing.T) {
 		t.Fatalf("probe error = %v, want unsupported shell-control policy", err)
 	}
 }
-func (f *fakeAdapter) Run(ctx context.Context, request relayruntime.RunRequest, _ relayruntime.EventSink) (relayruntime.RunResult, error) {
+func (f *fakeAdapter) Run(ctx context.Context, request relayruntime.RunRequest, sink relayruntime.EventSink) (relayruntime.RunResult, error) {
+	for _, event := range f.events {
+		if err := relayruntime.Emit(ctx, sink, event); err != nil {
+			return relayruntime.RunResult{}, err
+		}
+	}
+	if f.eventsSent != nil {
+		close(f.eventsSent)
+	}
 	if f.runGate != nil {
 		select {
 		case <-ctx.Done():

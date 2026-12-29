@@ -343,8 +343,16 @@ func (a app) finish(ctx context.Context) (any, error) {
 	return map[string]any{"ready": true, "message": "MCP and skills installed. Your connection is running. Start a new chat in your agent to load Team Relay."}, nil
 }
 
+const (
+	// How long the receiver on this computer may take to answer. A stopped one
+	// refuses at once, so only a busy computer ever waits this long.
+	controlTimeout = 10 * time.Second
+	// The service manager waits ten seconds before it tries a failed start again.
+	readyTimeout = 25 * time.Second
+)
+
 func (a app) waitReady(ctx context.Context) error {
-	for attempt := 0; attempt < 20; attempt++ {
+	for deadline := time.Now().Add(readyTimeout); time.Now().Before(deadline); {
 		if a.healthy(ctx) {
 			return nil
 		}
@@ -393,7 +401,7 @@ func (a app) controlStatus(ctx context.Context, path string) int {
 		return 0
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
-	local := http.Client{Timeout: time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	local := http.Client{Timeout: controlTimeout, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer local.CloseIdleConnections()
 	response, err := local.Do(req)
 	if err != nil {

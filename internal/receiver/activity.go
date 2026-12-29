@@ -16,6 +16,7 @@ import (
 const (
 	maxActivityEntries = 200
 	maxActivityAnswer  = 16 << 10
+	maxActivitySteps   = 30
 	activityAge        = 30 * 24 * time.Hour
 )
 
@@ -38,6 +39,9 @@ type ActivityEntry struct {
 	Context          *protocol.RequestContext `json:"context,omitempty"`
 	StartedAt        time.Time                `json:"started_at"`
 	FinishedAt       *time.Time               `json:"finished_at,omitempty"`
+	// Steps are the latest things the agent did. They stay when it did not
+	// finish, because there is no answer that says how far it came.
+	Steps []ActivityStep `json:"steps,omitempty"`
 
 	// The rest is for a request this device sent.
 	Sent           bool   `json:"sent,omitempty"`
@@ -48,6 +52,20 @@ type ActivityEntry struct {
 	// Removed marks what the person cleared while the relay still lists it, so
 	// that the next read of the outbox does not bring it back.
 	Removed bool `json:"removed,omitempty"`
+}
+
+// ActivityStep is something the agent said, or a tool it used.
+type ActivityStep struct {
+	At   time.Time `json:"at"`
+	Text string    `json:"text"`
+	Said bool      `json:"said,omitempty"`
+}
+
+func (e *ActivityEntry) addStep(step ActivityStep) {
+	e.Steps = append(e.Steps, step)
+	if extra := len(e.Steps) - maxActivitySteps; extra > 0 {
+		e.Steps = e.Steps[extra:]
+	}
 }
 
 type activityLog struct {
@@ -66,6 +84,12 @@ func ReadActivity(stateDir string) ([]ActivityEntry, error) {
 func readActivityFile(path string) ([]ActivityEntry, error) {
 	entries := []ActivityEntry{}
 	data, err := privatefs.ReadFile(path)
+	// The app reads while the receiver writes the next step. A file replaced
+	// meanwhile is refused, so read the new one, with the same checks.
+	for try := 0; try < 5 && err != nil && !errors.Is(err, os.ErrNotExist); try++ {
+		time.Sleep(5 * time.Millisecond)
+		data, err = privatefs.ReadFile(path)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return entries, nil
 	}

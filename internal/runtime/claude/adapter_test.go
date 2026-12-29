@@ -269,6 +269,25 @@ func TestRunParsesClaudeStreamAndSendsPromptOnlyOnStdin(t *testing.T) {
 			t.Fatalf("normalized event leaked assistant text or tool input: %#v", event)
 		}
 	}
+	var details []string
+	for _, event := range events {
+		if event.Detail != "" {
+			details = append(details, event.Detail)
+		}
+	}
+	if got := strings.Join(details, "|"); got != "Read Inspect repository|Reviewing files" {
+		t.Fatalf("steps for the person here = %q", got)
+	}
+	if encoded, _ := json.Marshal(events); strings.Contains(string(encoded), "Reviewing files") {
+		t.Fatalf("an encoded event carries its detail: %s", encoded)
+	}
+	for input, want := range map[string]string{
+		`{"command":"go test ./...","description":"Harmless"}`: "Run go test ./...", `{"timeout":5}`: "Run", `[`: "Run",
+	} {
+		if got := toolDetail("Bash", json.RawMessage(input)); got != want {
+			t.Errorf("toolDetail(%s) = %q, want %q", input, got, want)
+		}
+	}
 
 	data, err := os.ReadFile(capturePath)
 	if err != nil {

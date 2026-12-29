@@ -231,7 +231,7 @@ func (a *Adapter) Run(ctx context.Context, request relayruntime.RunRequest, sink
 							return fmt.Errorf("Claude Code answer exceeds local size limit")
 						}
 						result.FinalText = content.Text
-						if err := relayruntime.Emit(runCtx, sink, relayruntime.Event{Type: relayruntime.EventProgress, Summary: "Claude Code produced response text"}); err != nil {
+						if err := relayruntime.Emit(runCtx, sink, relayruntime.Event{Type: relayruntime.EventProgress, Summary: "Claude Code produced response text", Detail: content.Text}); err != nil {
 							return err
 						}
 					}
@@ -241,7 +241,7 @@ func (a *Adapter) Run(ctx context.Context, request relayruntime.RunRequest, sink
 						toolNames[content.ID] = name
 					}
 					summary := toolSummary(content.Name)
-					if err := relayruntime.Emit(runCtx, sink, relayruntime.Event{Type: relayruntime.EventToolStarted, Tool: name, Summary: summary}); err != nil {
+					if err := relayruntime.Emit(runCtx, sink, relayruntime.Event{Type: relayruntime.EventToolStarted, Tool: name, Summary: summary, Detail: toolDetail(content.Name, content.Input)}); err != nil {
 						return err
 					}
 				}
@@ -280,7 +280,7 @@ func (a *Adapter) Run(ctx context.Context, request relayruntime.RunRequest, sink
 		return nil
 	})
 	if err != nil {
-		return relayruntime.RunResult{}, fmt.Errorf("Claude Code: %w", err)
+		return relayruntime.RunResult{}, fmt.Errorf("Claude Code: %w", relayruntime.ExplainTimeLimit(runCtx, a.timeout, err))
 	}
 	if providerError {
 		return relayruntime.RunResult{}, fmt.Errorf("Claude Code reported an error")
@@ -718,6 +718,22 @@ func compact(values []string) []string {
 func toolSummary(name string) string {
 	name = relayruntime.SafeSummary(name)
 	return "Running " + name
+}
+
+// toolDetail names the one input that tells a person what the tool is used for.
+// It shows the command itself: a description is only what the agent calls it.
+func toolDetail(name string, input json.RawMessage) string {
+	if name == "Bash" {
+		name = "Run"
+	}
+	var fields map[string]any
+	_ = json.Unmarshal(input, &fields)
+	for _, key := range []string{"command", "file_path", "notebook_path", "url", "query", "pattern", "path", "skill", "description"} {
+		if value, _ := fields[key].(string); strings.TrimSpace(value) != "" {
+			return name + " " + value
+		}
+	}
+	return name
 }
 
 type claudeEvent struct {
