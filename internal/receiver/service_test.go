@@ -1416,6 +1416,14 @@ func TestReadOnlyRequestMakesItsWholeRunReadOnly(t *testing.T) {
 			relay := &fakeRelayClient{heartbeat: make(chan struct{}, 2), submitted: make(chan protocol.ResultPayload, 1), payload: protocol.ExecutionPayload{
 				RequestID: "req_1", ConversationID: "conv_1", RequesterMemberID: "member_a", RequesterDisplayName: "Alice", Title: "Which branch?", Prompt: "Which branch are you on?", RequestedAccess: test.access,
 			}}
+			// Events come only after the first look at the inbox, which would
+			// drop a request that the relay does not list.
+			ready := make(chan struct{})
+			relay.stream = func(ctx context.Context, _ func(client.Event) error) error {
+				close(ready)
+				<-ctx.Done()
+				return ctx.Err()
+			}
 			service, err := NewService(ServiceConfig{
 				Client: relay, Controller: controller, Pending: pending, Artifacts: artifacts,
 				DisplayName: "Recipient", DeviceName: "Laptop", AcceptingRequests: true, Workspaces: map[string]string{"repo": t.TempDir()},
@@ -1434,7 +1442,7 @@ func TestReadOnlyRequestMakesItsWholeRunReadOnly(t *testing.T) {
 				}
 			})
 			select {
-			case <-relay.heartbeat:
+			case <-ready:
 			case <-time.After(2 * time.Second):
 				t.Fatal("service did not start")
 			}
