@@ -312,15 +312,25 @@ so choose them again.
 
 ## Answer from the session that did the work
 
-By default a request runs in a fresh session, which does not know what you did
-earlier. With Claude Code you can approve it from one of your own sessions:
+By default a request runs in a fresh session in your usual project. When you
+allow one in the Mac app, you can pick another project, the other agent, or a copy
+of one of your chats. The app picks the project the request is about when you have
+used Claude Code there, and shows the folder before you allow it. Such an approval
+is for one request; standing ones are for a new chat with your usual project and
+agent. Your read-only or guarded-write setting applies everywhere.
+
+The chat list comes from Claude Code's files on this computer and never leaves it.
+In a terminal:
 
 ```bash
 bin/team-relay-agent approve REQUEST_ID ask_always SESSION_ID
+bin/team-relay-agent approve REQUEST_ID ask_always new codex ~/code/other-project
+bin/team-relay-agent approve REQUEST_ID ask_always SESSION_ID claude-code ~/code/other-project
 ```
 
-`/status` shows a session's ID; in the Mac app, choose **A copy of one of my
-chats** when you allow the request. The run continues a copy (`--fork-session`),
+`/status` shows a session's ID. Codex starts a new session each time you pick it,
+and cannot answer requests that may only read. Picked in place of Claude Code, it also
+runs without your MCP tools. The run continues a copy (`--fork-session`),
 so your session is not changed, and later approved turns in that conversation
 continue the copy. The requester never sees or chooses the session. Everything
 in that session is available to the run, so do not attach one holding things

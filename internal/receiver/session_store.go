@@ -19,12 +19,17 @@ type SessionStore interface {
 	Get(conversationID string) (*relayruntime.SessionRef, error)
 	Put(conversationID string, session relayruntime.SessionRef) error
 	Delete(conversationID string) error
+	// Place is nil for a conversation answered from the usual agent and folder.
+	Place(conversationID string) (*Place, error)
+	// Bind sets both at once; nil removes one.
+	Bind(conversationID string, session *relayruntime.SessionRef, place *Place) error
 }
 
 type sessionSnapshot struct {
 	Version   int                                `json:"version"`
 	UpdatedAt time.Time                          `json:"updated_at"`
 	Sessions  map[string]relayruntime.SessionRef `json:"sessions"`
+	Places    map[string]Place                   `json:"places,omitempty"`
 }
 
 // FileSessionStore is private recipient-local state. Opaque provider session
@@ -33,6 +38,7 @@ type FileSessionStore struct {
 	mu       sync.RWMutex
 	path     string
 	sessions map[string]relayruntime.SessionRef
+	places   map[string]Place
 }
 
 func NewFileSessionStore(path string) (*FileSessionStore, error) {
@@ -46,7 +52,7 @@ func NewFileSessionStore(path string) (*FileSessionStore, error) {
 	if err := privatefs.EnsureDirectory(filepath.Dir(abs)); err != nil {
 		return nil, fmt.Errorf("create session store directory: %w", err)
 	}
-	store := &FileSessionStore{path: abs, sessions: make(map[string]relayruntime.SessionRef)}
+	store := &FileSessionStore{path: abs, sessions: make(map[string]relayruntime.SessionRef), places: make(map[string]Place)}
 	if err := store.load(); err != nil {
 		return nil, err
 	}
@@ -90,6 +96,36 @@ func (s *FileSessionStore) Delete(conversationID string) error {
 	return s.writeLocked()
 }
 
+func (s *FileSessionStore) Place(conversationID string) (*Place, error) {
+	if conversationID == "" {
+		return nil, fmt.Errorf("conversation_id is required")
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	place, ok := s.places[conversationID]
+	if !ok {
+		return nil, nil
+	}
+	return &place, nil
+}
+
+func (s *FileSessionStore) Bind(conversationID string, session *relayruntime.SessionRef, place *Place) error {
+	if conversationID == "" || (session != nil && (session.RuntimeID == "" || session.OpaqueID == "")) {
+		return fmt.Errorf("conversation_id and complete session reference are required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, conversationID)
+	delete(s.places, conversationID)
+	if session != nil {
+		s.sessions[conversationID] = *session
+	}
+	if place != nil {
+		s.places[conversationID] = *place
+	}
+	return s.writeLocked()
+}
+
 func (s *FileSessionStore) load() error {
 	data, err := privatefs.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -110,6 +146,9 @@ func (s *FileSessionStore) load() error {
 			s.sessions[conversationID] = session
 		}
 	}
+	for conversationID, place := range snapshot.Places {
+		s.places[conversationID] = place
+	}
 	return nil
 }
 
@@ -118,6 +157,7 @@ func (s *FileSessionStore) writeLocked() error {
 		Version:   sessionStoreVersion,
 		UpdatedAt: time.Now().UTC(),
 		Sessions:  make(map[string]relayruntime.SessionRef, len(s.sessions)),
+		Places:    s.places,
 	}
 	for key, value := range s.sessions {
 		snapshot.Sessions[key] = value

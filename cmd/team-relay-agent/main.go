@@ -351,18 +351,25 @@ func controlRequestTarget(opts options) (string, string, []byte, error) {
 		}
 		return http.MethodPost, "/v1/requests/" + requestID + "/" + opts.command, nil, nil
 	case "approve":
-		if len(opts.commandArgs) < 2 || len(opts.commandArgs) > 3 || strings.TrimSpace(opts.commandArgs[0]) == "" {
-			return "", "", nil, errors.New("approve requires REQUEST_ID and LEVEL, then optionally SESSION_ID")
+		if len(opts.commandArgs) < 2 || len(opts.commandArgs) > 5 || len(opts.commandArgs) == 4 || strings.TrimSpace(opts.commandArgs[0]) == "" {
+			return "", "", nil, errors.New("approve requires REQUEST_ID and LEVEL, then optionally SESSION_ID or new, then optionally RUNTIME and FOLDER")
 		}
 		level := receiver.ApprovalLevel(strings.TrimSpace(opts.commandArgs[1]))
 		if !level.Valid() {
 			return "", "", nil, errors.New("approval LEVEL must be ask_always, conversation_30m, teammate_always, or all_always")
 		}
 		input := map[string]string{"level": string(level)}
-		if len(opts.commandArgs) == 3 {
+		if len(opts.commandArgs) >= 3 {
 			if input["session_id"] = strings.TrimSpace(opts.commandArgs[2]); input["session_id"] == "" {
 				return "", "", nil, errors.New("SESSION_ID cannot be blank")
 			}
+		}
+		if len(opts.commandArgs) == 5 {
+			folder, err := filepath.Abs(opts.commandArgs[4])
+			if err != nil {
+				return "", "", nil, err
+			}
+			input["runtime"], input["work_dir"] = strings.TrimSpace(opts.commandArgs[3]), folder
 		}
 		body, err := json.Marshal(input)
 		if err != nil {

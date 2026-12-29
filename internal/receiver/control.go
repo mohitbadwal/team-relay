@@ -26,7 +26,8 @@ type ApprovalController interface {
 	InspectProposal(context.Context, string) (*protocol.ProposalPayload, error)
 	AllowOnce(context.Context, string) error
 	Approve(context.Context, string, ApprovalLevel) (ApprovalResult, error)
-	ApproveWithSession(context.Context, string, ApprovalLevel, string) (ApprovalResult, error)
+	ApproveWith(context.Context, string, ApprovalLevel, Choice) (ApprovalResult, error)
+	Continues(string) *Place
 	Reply(context.Context, string, string) error
 	ApprovalGrants() ([]ApprovalGrant, error)
 	RevokeApprovalGrant(string) error
@@ -153,7 +154,10 @@ func (s *ControlServer) inspectProposal(w http.ResponseWriter, r *http.Request) 
 		writeControlError(w, http.StatusConflict, err.Error())
 		return
 	}
-	writeControlJSON(w, http.StatusOK, proposal)
+	writeControlJSON(w, http.StatusOK, struct {
+		*protocol.ProposalPayload
+		Continues *Place `json:"continues,omitempty"`
+	}{proposal, s.controller.Continues(requestID)})
 }
 
 func (s *ControlServer) allowOnce(w http.ResponseWriter, r *http.Request) {
@@ -178,9 +182,11 @@ func (s *ControlServer) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	var input struct {
 		Level     ApprovalLevel `json:"level"`
-		SessionID string        `json:"session_id"`
+		SessionID string        `json:"session_id"` // Or NewChat.
+		RuntimeID string        `json:"runtime"`
+		WorkDir   string        `json:"work_dir"`
 	}
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&input); err != nil {
 		writeControlError(w, http.StatusBadRequest, "request body must contain one valid approval level")
@@ -197,7 +203,10 @@ func (s *ControlServer) approve(w http.ResponseWriter, r *http.Request) {
 	var result ApprovalResult
 	var err error
 	if input.SessionID != "" {
-		result, err = s.controller.ApproveWithSession(r.Context(), requestID, input.Level, input.SessionID)
+		result, err = s.controller.ApproveWith(r.Context(), requestID, input.Level, Choice{Place{input.RuntimeID, input.WorkDir}, input.SessionID})
+	} else if input.RuntimeID != "" || input.WorkDir != "" {
+		writeControlError(w, http.StatusBadRequest, "session_id must be new or a chat when a runtime or folder is chosen")
+		return
 	} else {
 		result, err = s.controller.Approve(r.Context(), requestID, input.Level)
 	}

@@ -23,7 +23,7 @@ func (s *Service) send(ctx context.Context, request protocol.CreateRequest, inpu
 	details := protocol.RequestContext{About: contextLabel(input.About), App: contextLabel(sendingApp(ctx))}
 	if !input.OmitProjectDetails {
 		if folder, err := os.Getwd(); err == nil {
-			details.Project, details.Branch = projectDetails(ctx, folder)
+			details.Project, details.Branch = ProjectDetails(ctx, folder)
 		}
 	}
 	if details != (protocol.RequestContext{}) {
@@ -62,9 +62,9 @@ func sendingApp(ctx context.Context) string {
 	return name
 }
 
-// projectDetails names the repository in folder and its branch. Both are empty
+// ProjectDetails names the repository in folder and its branch. Both are empty
 // outside a repository, so that an ordinary folder's name is not sent.
-func projectDetails(ctx context.Context, folder string) (project, branch string) {
+func ProjectDetails(ctx context.Context, folder string) (project, branch string) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	git := func(args ...string) string {
