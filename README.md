@@ -307,7 +307,8 @@ folder: its agent is told to work in its own Git worktree under
 Relay never deletes these copies, because they can hold unpushed work; use
 `git worktree list` and `git worktree remove` in the project. A setup from before
 this keeps one at a time until you set `max_concurrent: 2` under `receiver` in
-`config.yaml` and restart the connection.
+`config.yaml` and restart the connection. Changing it clears the standing grants,
+so choose them again.
 
 ## Answer from the session that did the work
 
