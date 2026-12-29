@@ -103,14 +103,14 @@ func TestGuardedWriteAddsOnlyRecipientApprovedWritableDirectories(t *testing.T) 
 			{Path: "/approved/read", Mode: relayruntime.WorkspaceReadOnly},
 			{Path: "/approved/write", Mode: relayruntime.WorkspaceWritable},
 		},
-		ReturnDirectory: "/approved/return",
+		ReturnDirectory: "/approved/return", WorktreeRoot: "/approved/worktrees",
 	}
 	args, _ := adapter.commandArgs(request, policy)
 	joined := strings.Join(args, " ")
 	for _, required := range []string{
 		"exec --ignore-user-config", "--sandbox workspace-write", "--model gpt-test",
 		"--add-dir /approved/write", "--add-dir /approved/return", `sandbox_mode="workspace-write"`,
-		`writable_roots=["/approved/return","/approved/write"]`, "network_access=true",
+		`writable_roots=["/approved/return","/approved/worktrees","/approved/write"]`, "network_access=true",
 	} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("arguments missing %q: %#v", required, args)

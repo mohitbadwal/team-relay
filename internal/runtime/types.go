@@ -100,6 +100,7 @@ type RunRequest struct {
 	Attachments     []string       `json:"attachments,omitempty"`
 	Workspaces      []Workspace    `json:"workspaces,omitempty"`
 	ReturnDirectory string         `json:"return_directory,omitempty"`
+	WorktreeRoot    string         `json:"worktree_root,omitempty"` // Set when another request may change the same projects.
 	RequestedPolicy *PolicyRequest `json:"requested_policy,omitempty"`
 	Session         *SessionRef    `json:"session,omitempty"`
 }

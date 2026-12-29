@@ -652,8 +652,10 @@ func additionalDirectories(request relayruntime.RunRequest) []string {
 	for _, attachment := range request.Attachments {
 		seen[filepath.Dir(attachment)] = struct{}{}
 	}
-	if request.ReturnDirectory != "" {
-		seen[request.ReturnDirectory] = struct{}{}
+	for _, path := range []string{request.ReturnDirectory, request.WorktreeRoot} {
+		if path != "" {
+			seen[path] = struct{}{}
+		}
 	}
 	paths := make([]string, 0, len(seen))
 	for path := range seen {

@@ -34,7 +34,7 @@ func ValidateRunRequest(request RunRequest) error {
 	if strings.TrimSpace(request.Prompt) == "" {
 		return fmt.Errorf("%w: prompt is required", ErrInvalidRequest)
 	}
-	for _, path := range append(append([]string(nil), request.Attachments...), request.ReturnDirectory) {
+	for _, path := range append(append([]string(nil), request.Attachments...), request.ReturnDirectory, request.WorktreeRoot) {
 		if path == "" {
 			continue
 		}
@@ -180,6 +180,11 @@ func BuildPrompt(request RunRequest, responseContract string) string {
 		builder.WriteString(request.ReturnDirectory)
 		builder.WriteString("\nMention every returned filename in the final answer.")
 	}
+	if request.WorktreeRoot != "" {
+		builder.WriteString("\n\nAnother teammate request may be working in the same projects right now. Before you change anything in a Git repository, including its branch, make your own copy of it with `git worktree add` in a new folder inside this directory: ")
+		builder.WriteString(request.WorktreeRoot)
+		builder.WriteString("\nIf an earlier turn already made one there, continue in it. Edit, test, commit, and push only from that copy. In the original folder, only read: do not edit files, switch branches, stash, merge, or pull there. If you cannot make a copy, change nothing in that repository and say so. Leave the copy in place, and name its folder and branch in the final answer.")
+	}
 	return builder.String()
 }
 
@@ -218,6 +223,7 @@ func ConstrainRequest(request RunRequest, policy Policy) RunRequest {
 			request.Workspaces[index].Mode = WorkspaceReadOnly
 		}
 		request.ReturnDirectory = ""
+		request.WorktreeRoot = ""
 	}
 	return request
 }

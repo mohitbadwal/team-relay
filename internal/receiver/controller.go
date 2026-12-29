@@ -53,6 +53,9 @@ var readOnlyRun = &relayruntime.PolicyRequest{Mode: relayruntime.PolicyReadOnly}
 // below the recipient's own policy. It is false until Probe has succeeded.
 func (c *Controller) SupportsReadOnlyRun() bool { return c.readOnlyRuns.Load() }
 
+// MaxConcurrent is how many requests the recipient lets run at once.
+func (c *Controller) MaxConcurrent() int { return cap(c.sem) }
+
 func (c *Controller) RuntimeID() string { return c.adapter.ID() }
 
 func (c *Controller) ConfiguredPolicy() relayruntime.Policy { return c.adapter.ConfiguredPolicy() }

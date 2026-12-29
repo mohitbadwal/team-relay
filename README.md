@@ -299,6 +299,17 @@ One request may run for two hours. Then its agent is stopped, so that a stuck on
 does not block the others. To change this, set `runtime_seconds` under `receiver`
 in `config.yaml` and restart the connection.
 
+Two requests can run at once when a standing grant covers the second one. A
+request that needs your click waits until nothing runs, and turns of one
+conversation follow each other. The second request does not change your project
+folder: its agent is told to work in its own Git worktree under
+`~/.team-relay/worktrees` and to name that folder and branch in its answer. Team
+Relay never deletes these copies, because they can hold unpushed work; use
+`git worktree list` and `git worktree remove` in the project. A setup from before
+this keeps one at a time until you set `max_concurrent: 2` under `receiver` in
+`config.yaml` and restart the connection. Changing it clears the standing grants,
+so choose them again.
+
 ## Answer from the session that did the work
 
 By default a request runs in a fresh session, which does not know what you did

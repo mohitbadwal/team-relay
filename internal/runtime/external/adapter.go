@@ -201,6 +201,7 @@ func (a *Adapter) Run(ctx context.Context, request relayruntime.RunRequest, sink
 		Attachments:     request.Attachments,
 		Workspaces:      request.Workspaces,
 		ReturnDirectory: request.ReturnDirectory,
+		WorktreeRoot:    request.WorktreeRoot,
 		Policy:          effective,
 	}
 	if session != nil {
@@ -365,6 +366,7 @@ type runnerInput struct {
 	Attachments     []string                 `json:"attachments,omitempty"`
 	Workspaces      []relayruntime.Workspace `json:"workspaces,omitempty"`
 	ReturnDirectory string                   `json:"return_directory,omitempty"`
+	WorktreeRoot    string                   `json:"worktree_root,omitempty"`
 	Policy          relayruntime.Policy      `json:"policy,omitempty"`
 	SessionID       string                   `json:"session_id,omitempty"`
 }
