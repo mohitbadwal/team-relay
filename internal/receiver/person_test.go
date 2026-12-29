@@ -161,7 +161,7 @@ func TestApproveWithSessionContinuesAttachedSessionAndUndoesOnFailure(t *testing
 	service, stop := startPersonTest(t, relay, attachingAdapter{fake}, stateDir)
 	defer stop()
 	approve := func(session string) error {
-		_, err := service.ApproveWithSession(context.Background(), "req_1", ApprovalLevelAskAlways, session)
+		_, err := service.ApproveWith(context.Background(), "req_1", ApprovalLevelAskAlways, Choice{SessionID: session})
 		return err
 	}
 	receive := func() {

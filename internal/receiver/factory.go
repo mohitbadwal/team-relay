@@ -34,12 +34,55 @@ func BuildController(config appconfig.Config, sessionFile string) (*Controller, 
 	if err != nil {
 		return nil, fmt.Errorf("receiver profile %q: %w", config.Receiver.Profile, err)
 	}
+	adapter, err := buildAdapter(config, profile, workDir, policy)
+	if err != nil {
+		return nil, err
+	}
+	if sessionFile == "" {
+		stateDir, stateErr := DefaultStateDir()
+		if stateErr != nil {
+			return nil, stateErr
+		}
+		sessionFile = filepath.Join(stateDir, "receiver_sessions.json")
+	}
+	store, err := NewFileSessionStore(sessionFile)
+	if err != nil {
+		return nil, err
+	}
+	controller, err := NewController(adapter, store, config.Receiver.MaxConcurrent)
+	if err != nil {
+		return nil, err
+	}
+	controller.workDir = workDir
+	controller.build = func(place Place) (relayruntime.Adapter, error) {
+		chosen, policy := profile, policy
+		if place.RuntimeID != adapter.ID() {
+			if place.RuntimeID != claude.RuntimeID && place.RuntimeID != codex.RuntimeID {
+				return nil, fmt.Errorf("choose Claude Code or Codex")
+			}
+			// The rest of the profile was written for the other agent.
+			executable, err := relayruntime.FindExecutable(place.RuntimeID)
+			if err != nil {
+				return nil, err
+			}
+			chosen = appconfig.ReceiverProfile{Runtime: place.RuntimeID, Executable: executable, EnvironmentAllowlist: profile.EnvironmentAllowlist}
+			if place.RuntimeID == codex.RuntimeID {
+				policy.AllowMCPs = false // Codex refuses to run with them.
+			}
+		}
+		return buildAdapter(config, chosen, place.WorkDir, policy)
+	}
+	return controller, nil
+}
+
+func buildAdapter(config appconfig.Config, profile appconfig.ReceiverProfile, workDir string, policy relayruntime.Policy) (relayruntime.Adapter, error) {
 	timeout := time.Duration(config.Receiver.RuntimeSecs) * time.Second
 	if timeout <= 0 {
 		timeout = appconfig.DefaultRuntimeSecs * time.Second
 	}
 
 	var adapter relayruntime.Adapter
+	var err error
 	executable := strings.TrimSpace(profile.Executable)
 	if executable == "auto" {
 		executable = ""
@@ -85,21 +128,7 @@ func BuildController(config appconfig.Config, sessionFile string) (*Controller, 
 	default:
 		return nil, fmt.Errorf("receiver runtime must be claude-code, codex, or external")
 	}
-	if err != nil {
-		return nil, err
-	}
-	if sessionFile == "" {
-		stateDir, stateErr := DefaultStateDir()
-		if stateErr != nil {
-			return nil, stateErr
-		}
-		sessionFile = filepath.Join(stateDir, "receiver_sessions.json")
-	}
-	store, err := NewFileSessionStore(sessionFile)
-	if err != nil {
-		return nil, err
-	}
-	return NewController(adapter, store, config.Receiver.MaxConcurrent)
+	return adapter, err
 }
 
 func policyFromProfile(profile appconfig.ReceiverProfile) (relayruntime.Policy, error) {

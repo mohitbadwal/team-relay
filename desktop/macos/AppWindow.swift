@@ -19,7 +19,7 @@ struct Person: Identifiable, Equatable {
 struct Sharing: Equatable { var name: String, what: String, joined = false, viaRelay = false }
 struct Watching: Equatable { var name: String, minimized: Bool, viaRelay: Bool }
 struct Incoming: Identifiable, Equatable {
-    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String
+    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String
     private let details: [[String]]
     var facts: [(String, String)] { details.map { ($0[0], $0[1]) } }
     init(_ notice: [String: Any]) {
@@ -27,11 +27,35 @@ struct Incoming: Identifiable, Equatable {
         preview = notice["prompt_preview"] as? String ?? ""; forPerson = notice["requires_person"] as? Bool ?? false; isScreen = forPerson && ScreenInvite(preview) != nil
         let modes = (notice["requested_access"] as? [[String: Any]] ?? []).map { $0["mode"] as? String }
         readsOnly = !modes.isEmpty && modes.allSatisfy { $0 == "read_only" }
-        let context = RequestDetails(notice["context"]); about = context.short; details = context.facts
+        let context = RequestDetails(notice["context"]); about = context.short; project = context.project; details = context.facts
     }
 }
 // The whole request, which the notice only previews.
-struct Proposal: Equatable { let prompt: String, files: [String], access: [String] }
+struct Proposal: Equatable {
+    let prompt: String, files: [String], access: [String]
+    var continues: AnswerPlace? // Where earlier questions in this conversation were answered.
+}
+struct AnswerPlace: Equatable { let runtime: String, folder: String }
+// One of this person's own chats, and the folders they have them in.
+struct OwnChat: Identifiable, Equatable { let id: String, title: String, folder: String, updated: Date }
+struct Project: Identifiable, Equatable {
+    let name: String, folder: String, repository: String, usual: Bool, chats: [OwnChat]
+    var id: String { folder }
+    init(folder: String) { self.folder = folder; name = (folder as NSString).lastPathComponent; repository = ""; usual = false; chats = [] }
+    init(_ value: [String: Any]) {
+        name = value["name"] as? String ?? ""; folder = value["folder"] as? String ?? ""; repository = value["project"] as? String ?? ""; usual = value["usual"] as? Bool ?? false
+        chats = (value["chats"] as? [[String: Any]] ?? []).map { OwnChat(id: $0["id"] as? String ?? "", title: $0["title"] as? String ?? "", folder: $0["folder"] as? String ?? "", updated: goDate($0["updated_at"] as? String ?? "") ?? .distantPast) }
+    }
+    // The one a request is about: the same repository, or else the only one of
+    // that name, which is usually a fork.
+    static func about(_ repository: String, in projects: [Project]) -> Project? {
+        guard !repository.isEmpty else { return nil }
+        if let same = projects.first(where: { $0.repository.lowercased() == repository.lowercased() }) { return same }
+        let name = (repository as NSString).lastPathComponent.lowercased()
+        let named = projects.filter { ($0.repository as NSString).lastPathComponent.lowercased() == name }
+        return named.count == 1 ? named[0] : nil
+    }
+}
 struct Connecting: Equatable { let id: String, name: String }
 struct Notice: Equatable { let title: String, detail: String; var link: URL? }
 enum Place: Hashable { case request(String), person(String), settings }
@@ -137,6 +161,7 @@ final class AppModel: ObservableObject {
     @Published var report: Notice? // The log or the setup check.
     @Published var notificationsOff = false
     @Published var proposals: [String: Proposal] = [:]
+    @Published var projects: [Project]? // Nil until read for the first time.
     @Published var unreadable: [String: String] = [:] // Why a whole request could not be loaded.
     @Published var drafts: [String: String] = [:] // Replies being written.
     @Published var decided: [String: Incoming] = [:] // Until the receiver lists them.
@@ -378,15 +403,40 @@ private struct ApprovePane: View {
     let item: Incoming
     @State private var level = "ask_always"
     @State private var replying: Bool
+    @State private var project: Project? // Set once, so that it never changes under a click.
+    @State private var runtime = ""
     @State private var ownChat = false
-    @State private var chat = ""
+    @State private var chat: OwnChat?
+    @State private var search = ""
+    @State private var elsewhere = false // Leaves the chat this conversation was in.
     init(model: AppModel, item: Incoming) { self.model = model; self.item = item; _replying = State(initialValue: item.forPerson || model.drafts[item.id]?.isEmpty == false) }
 
     private var proposal: Proposal? { model.proposals[item.id] }
     private var reply: String { model.drafts[item.id] ?? "" }
     private var readOnly: Bool { model.agent.permission == "read_only" || item.readsOnly }
     private var mayEdit: Bool { !readOnly && model.agent.permission == "guarded_write" }
-    private var chatID: String? { UUID(uuidString: chat.trimmingCharacters(in: .whitespaces))?.uuidString.lowercased() }
+    private var usual: Project { model.projects?.first { $0.usual } ?? Project(folder: model.agent.folder) }
+    private var continues: AnswerPlace? { elsewhere ? nil : proposal?.continues }
+    // Codex cannot promise that it only reads.
+    private var agents: [String] { ["claude-code", "codex"].contains(model.agent.runtime) ? model.runtimes.filter { $0 == model.agent.runtime || $0 != "codex" || !readOnly } : [] }
+    private var copies: Bool { ownChat && runtime == "claude-code" && continues == nil }
+    private var folder: String { continues?.folder ?? (copies ? chat?.folder : nil) ?? project?.folder ?? usual.folder }
+    // Longer approvals are only for the usual project and agent.
+    private var once: Bool {
+        if let continues { return continues.runtime != model.agent.runtime || ![usual.folder, model.agent.folder].contains(continues.folder) }
+        return copies || runtime != model.agent.runtime || project != nil && project?.folder != usual.folder
+    }
+    private var approval: [String] {
+        let base = ["approve", item.id, once ? "ask_always" : level]
+        if continues != nil || !once && proposal?.continues == nil { return base }
+        return base + [copies ? chat?.id ?? "" : "new", runtime, folder]
+    }
+    private var ready: Bool { !model.busy && proposal != nil && (continues != nil || project != nil && (!copies || chat != nil)) }
+    private func settle() {
+        guard project == nil, let projects = model.projects else { return }
+        runtime = model.agent.runtime
+        project = agents.isEmpty ? usual : Project.about(item.project, in: projects) ?? usual
+    }
 
     var body: some View {
         Pane(title: item.title, detail: item.forPerson ? "\(item.name) sent this to you" : "\(item.name) wants to ask your agent") {
@@ -409,18 +459,18 @@ private struct ApprovePane: View {
                 }
             } else {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 10) {
-                    if model.agent.runtime == "claude-code" {
+                    if let before = proposal?.continues, !agents.isEmpty {
                         GridRow {
-                            Text("Answer from")
-                            VStack(alignment: .leading, spacing: 6) {
-                                Picker("Answer from", selection: $ownChat) { Text("A new chat").tag(false); Text("A copy of one of my chats").tag(true) }.labelsHidden().fixedSize()
-                                if ownChat { TextField("Chat ID, from /status in that chat", text: $chat).textFieldStyle(.roundedBorder).frame(maxWidth: 340) }
-                            }
+                            Text("Answer in")
+                            Picker("Answer in", selection: $elsewhere) { Text("The same chat, in \((before.folder as NSString).lastPathComponent)").tag(false); Text("Somewhere else").tag(true) }.labelsHidden().fixedSize()
                         }
+                    }
+                    if continues == nil && !agents.isEmpty {
+                        if project == nil { GridRow { Text("Answer in"); ProgressView().controlSize(.small) } } else { choices }
                     }
                     GridRow {
                         Text("Allow")
-                        if ownChat { Text("Just this once").foregroundStyle(.secondary) }
+                        if once { Text("Just this once. Longer is only for a new chat with your usual project and agent.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
                         else {
                             Picker("Allow", selection: $level) {
                                 Text("Just this once").tag("ask_always"); Text("This conversation, for 30 minutes").tag("conversation_30m")
@@ -441,26 +491,103 @@ private struct ApprovePane: View {
                         Button("Send reply") { model.app.decide(item.id, ["reply", item.id], input: ["answer": reply]) }.buttonStyle(.borderedProminent).disabled(model.busy || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } else {
                         // Never plain Return: this may open while someone types.
-                        Button(ownChat || !level.hasSuffix("always") || level == "ask_always" ? "Allow" : "Always allow") { model.app.decide(item.id, ["approve", item.id, ownChat ? "ask_always" : level] + (ownChat ? [chatID ?? ""] : [])) }
-                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(model.busy || proposal == nil || ownChat && chatID == nil).help("Command-Return")
+                        Button(once || !level.hasSuffix("always") || level == "ask_always" ? "Allow" : "Always allow") { model.app.decide(item.id, approval) }
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(!ready).help("Command-Return")
                     }
+                }
+            }
+        }.onAppear { settle() }.onChange(of: model.projects == nil) { _ in settle() }
+    }
+
+    @ViewBuilder private var choices: some View {
+        GridRow {
+            Text(proposal?.continues == nil ? "Answer in" : "Project")
+            VStack(alignment: .leading, spacing: 4) {
+                Picker("Project", selection: Binding(get: { project?.folder ?? "" }, set: pick)) {
+                    ForEach(shown) { Text($0.usual ? "\($0.name) (usual)" : $0.name).tag($0.folder) }
+                    Divider()
+                    Text("Other folder…").tag("")
+                }.labelsHidden().fixedSize()
+                if let reason { Text(reason).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+            }
+        }
+        if agents.count > 1 {
+            GridRow {
+                Text("Agent")
+                Picker("Agent", selection: $runtime) { ForEach(agents, id: \.self) { Text(agentName($0)).tag($0) } }.labelsHidden().fixedSize()
+            }
+        }
+        if runtime == "claude-code", let project, !project.chats.isEmpty {
+            GridRow {
+                Text("Chat")
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker("Chat", selection: $ownChat) { Text("A new chat").tag(false); Text("A copy of one of my chats").tag(true) }.labelsHidden().fixedSize()
+                    if ownChat { ChatList(chats: project.chats, chosen: $chat, search: $search) }
                 }
             }
         }
     }
+    private var shown: [Project] {
+        let known = model.projects ?? []
+        return known + [usual, project].compactMap { $0 }.reduce(into: [Project]()) { extra, one in if !(known + extra).contains(where: { $0.folder == one.folder }) { extra.append(one) } }
+    }
+    private var reason: String? {
+        guard let project, !item.project.isEmpty else { return nil }
+        let name = (item.project as NSString).lastPathComponent
+        guard let match = Project.about(item.project, in: model.projects ?? []) else { return project.folder == usual.folder ? "\(item.name) asks about \(name), which you have not used Claude Code in on this Mac." : nil }
+        return match.folder == project.folder ? "\(item.name) asks about this project." : "\(item.name) asks about \(match.name)."
+    }
+    private func pick(_ folder: String) {
+        var next = shown.first { $0.folder == folder }
+        if folder.isEmpty {
+            let panel = NSOpenPanel(); panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.prompt = "Use this folder"
+            guard panel.runModal() == .OK, let path = panel.url?.path else { return }
+            next = shown.first { $0.folder == path } ?? Project(folder: path)
+        }
+        guard let next, next.folder != project?.folder else { return }
+        project = next; ownChat = false; chat = nil; search = ""
+    }
 
     private var summary: Text {
-        var text = Text("\(model.agent.name) answers in ") + Text(verbatim: shortPath(model.agent.folder)).fontWeight(.semibold) + Text(". ")
+        var text = Text("\(agentName(continues?.runtime ?? (runtime.isEmpty ? model.agent.runtime : runtime))) answers in ") + Text(verbatim: shortPath(folder)).fontWeight(.semibold) + Text(". ")
         if readOnly { text = text + Text("It can read files, not change them.") }
         else if mayEdit { text = text + Text("It can change files and run commands.").fontWeight(.semibold).foregroundColor(.orange) }
         else { text = text + Text("Your rules in config.yaml apply.") }
-        if ownChat { return text + Text(" Anything in that chat can end up in the answer, now and later in this conversation.").foregroundColor(.orange) }
+        if copies { return text + Text(" Anything in that chat can end up in the answer, now and later in this conversation.").foregroundColor(.orange) }
+        if once { return text }
         switch level {
         case "conversation_30m": return text + Text(" For 30 minutes, more questions in this conversation start without asking you.").foregroundColor(.orange)
         case "teammate_always": return text + Text(" \(item.name)’s future questions start without asking you.").foregroundColor(.orange)
         case "all_always": return text + Text(" Anyone on your team can ask without you being asked.").foregroundColor(.orange)
         default: return text
         }
+    }
+}
+
+private struct ChatList: View {
+    let chats: [OwnChat]
+    @Binding var chosen: OwnChat?
+    @Binding var search: String
+    private var found: [OwnChat] { search.isEmpty ? chats : chats.filter { $0.title.localizedCaseInsensitiveContains(search) } }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if chats.count > 5 { TextField("Search your chats", text: $search).textFieldStyle(.roundedBorder) }
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(found) { chat in
+                        Button { chosen = chat } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: chosen == chat ? "checkmark.circle.fill" : "circle").foregroundStyle(chosen == chat ? Color.accentColor : .secondary)
+                                Text(verbatim: chat.title).lineLimit(1)
+                                Spacer(minLength: 8)
+                                Text(chat.updated, format: .relative(presentation: .named)).foregroundStyle(.secondary).fixedSize()
+                            }.padding(.horizontal, 9).padding(.vertical, 5).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityAddTraits(chosen == chat ? .isSelected : []).help(chat.title)
+                    }
+                    if found.isEmpty { Text("No chat with that name").foregroundStyle(.secondary).padding(9) }
+                }
+            }.frame(height: min(CGFloat(max(found.count, 1)) * 27 + 4, 166)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary))
+        }.frame(maxWidth: 460)
     }
 }
 
@@ -939,6 +1066,7 @@ extension RelayApp {
     func loadRequest(_ id: String) {
         guard model.proposals[id] == nil, pending.contains(where: { $0["request_id"] as? String == id }) else { return }
         model.unreadable[id] = nil
+        loadProjects()
         call(["inspect", id]) { result in
             guard case .success(let value) = result, let proposal = value as? [String: Any], let prompt = proposal["prompt"] as? String else {
                 if case .failure(let error) = result { self.model.unreadable[id] = error.localizedDescription } else { self.model.unreadable[id] = "The answer could not be read." }
@@ -946,7 +1074,14 @@ extension RelayApp {
             }
             self.model.unreadable[id] = nil
             self.model.proposals[id] = Proposal(prompt: prompt, files: (proposal["attachments"] as? [[String: Any]] ?? []).map { $0["name"] as? String ?? "File" },
-                access: (proposal["requested_access"] as? [[String: Any]] ?? []).map { "\($0["workspace_alias"] as? String ?? "Workspace"): \(["read_only": "read only", "guarded_write": "edit and run commands"][$0["mode"] as? String ?? ""] ?? "your rules")" })
+                access: (proposal["requested_access"] as? [[String: Any]] ?? []).map { "\($0["workspace_alias"] as? String ?? "Workspace"): \(["read_only": "read only", "guarded_write": "edit and run commands"][$0["mode"] as? String ?? ""] ?? "your rules")" },
+                continues: (proposal["continues"] as? [String: Any]).map { AnswerPlace(runtime: $0["runtime"] as? String ?? "", folder: $0["work_dir"] as? String ?? "") })
+        }
+    }
+    func loadProjects() {
+        call(["chats"]) { result in
+            if case .success(let value) = result, let found = (value as? [String: Any])?["projects"] as? [[String: Any]] { self.model.set(\.projects, found.map(Project.init)) }
+            else if self.model.projects == nil { self.model.projects = [] } // The usual project still works.
         }
     }
     func inFront(_ id: String) -> Bool { NSApp.isActive && mainWindow?.isVisible == true && mainWindow?.isMiniaturized == false && model.place == .request(id) }

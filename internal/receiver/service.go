@@ -618,10 +618,11 @@ func (s *Service) Approve(ctx context.Context, requestID string, level ApprovalL
 	return s.approveLocked(ctx, requestID, level)
 }
 
-// ApproveWithSession approves a request and has the runtime continue a copy of
-// one of the recipient's own sessions, so the answer has the context of the
-// work it is about. Later approved turns in the conversation continue that copy.
-func (s *Service) ApproveWithSession(ctx context.Context, requestID string, level ApprovalLevel, sessionID string) (ApprovalResult, error) {
+// ApproveWith approves a request and answers it from where the recipient chose:
+// another folder, the other agent, or a copy of one of their own chats, so the
+// answer has the context of the work it is about. Later approved turns in the
+// conversation carry on there.
+func (s *Service) ApproveWith(ctx context.Context, requestID string, level ApprovalLevel, choice Choice) (ApprovalResult, error) {
 	requestID = strings.TrimSpace(requestID)
 	if !level.Valid() {
 		return ApprovalResult{}, fmt.Errorf("approval level %q is invalid", level)
@@ -635,19 +636,36 @@ func (s *Service) ApproveWithSession(ctx context.Context, requestID string, leve
 	if s.hasActiveExecution() {
 		return ApprovalResult{}, errReceiverBusy
 	}
-	undo, err := s.controller.AttachSession(record.Notice.ConversationID, sessionID)
+	undo, err := s.controller.Choose(ctx, record.Notice.ConversationID, choice, s.readsOnly(record.Notice.RequestedAccess))
 	if err != nil {
-		return ApprovalResult{}, fmt.Errorf("attach session: %w", err)
+		return ApprovalResult{}, fmt.Errorf("choose where to answer: %w", err)
 	}
 	result, err := s.approveLocked(ctx, requestID, level)
 	if err != nil {
-		// A journaled approval is retried and still needs the session. Otherwise
-		// nothing was approved, so the session must not stay exposed.
+		// A journaled approval is retried and still needs the choice. Otherwise
+		// nothing was approved, so the chat must not stay exposed.
 		if _, journaled := s.mutations.Get(requestID); !journaled {
 			err = errors.Join(err, undo())
 		}
 	}
 	return result, err
+}
+
+// Continues returns where the conversation of a pending request was answered
+// before, or nil when this is its first turn.
+func (s *Service) Continues(requestID string) *Place {
+	record, ok := s.pending.Get(requestID)
+	if !ok {
+		return nil
+	}
+	place, err := s.controller.ChosenPlace(record.Notice.ConversationID)
+	if err != nil || place != nil {
+		return place
+	}
+	if resumes, err := s.controller.ResumesConversation(record.Notice.ConversationID); err != nil || !resumes {
+		return nil
+	}
+	return &Place{RuntimeID: s.controller.RuntimeID(), WorkDir: s.workDir}
 }
 
 // Reply answers a request in the recipient's own words. It uses the ordinary
@@ -693,6 +711,10 @@ func (s *Service) approveLocked(ctx context.Context, requestID string, level App
 	}
 	if record.Notice.Status != protocol.StatusAwaitingApproval {
 		return ApprovalResult{}, fmt.Errorf("request %q is %s and cannot create a standing approval", requestID, record.Notice.Status)
+	}
+	// A saved approval is for the usual agent and folder.
+	if place, err := s.controller.ChosenPlace(record.Notice.ConversationID); err != nil || place != nil {
+		return ApprovalResult{}, errors.Join(err, errors.New("another folder or agent can only be allowed once"))
 	}
 	// Do not let an executing teammate runtime use the same-user loopback
 	// control surface to broaden approval for a different pending request. This
@@ -888,6 +910,9 @@ func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestN
 	current, ok := s.pending.Get(notice.RequestID)
 	if !ok || current.Notice.Status != protocol.StatusAwaitingApproval || current.Notice.RequiresPerson {
 		return
+	}
+	if place, err := s.controller.ChosenPlace(current.Notice.ConversationID); err != nil || place != nil {
+		return // Saved approvals are for the usual agent and folder, so ask.
 	}
 	candidate, err := s.approvalCandidate(current.Notice)
 	if err != nil {
@@ -1519,6 +1544,13 @@ func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 		s.logApprovedNoticeRefusal(requestID, err)
 		return
 	}
+	place := Place{RuntimeID: s.controller.RuntimeID(), WorkDir: s.workDir}
+	if chosen, err := s.controller.ChosenPlace(record.Notice.ConversationID); err != nil {
+		s.logger.Error("load the chosen folder failed", "request_id", requestID, "error", relayruntime.SafeSummary(err.Error()))
+		return
+	} else if chosen != nil {
+		place = *chosen
+	}
 	executionClaimID := operation.ExecutionClaimID
 	payload, err := s.client.FetchExecution(ctx, requestID)
 	if err != nil {
@@ -1550,7 +1582,7 @@ func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 			entry.StartedAt, entry.FinishedAt, entry.Error, entry.Steps = time.Now().UTC(), nil, "", nil // A retry starts afresh.
 			entry.Approval, entry.Context = operation.ApprovalLevel, record.Notice.Context
 			if operation.Reply == "" {
-				entry.Runtime, entry.WorkDir, entry.Policy = s.controller.RuntimeID(), s.workDir, string(s.controller.ConfiguredPolicy().Mode)
+				entry.Runtime, entry.WorkDir, entry.Policy = place.RuntimeID, place.WorkDir, string(s.controller.ConfiguredPolicy().Mode)
 				if s.readsOnly(payload.RequestedAccess) {
 					entry.Policy = string(relayruntime.PolicyReadOnly)
 				}
@@ -1619,6 +1651,13 @@ func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 	if err != nil {
 		s.submitFailure(ctx, requestID, executionClaimID, err)
 		return
+	}
+	// What the request calls the project is the folder chosen for it. The usual
+	// one stays out of a run that was sent elsewhere.
+	for index := range workspaces {
+		if workspaces[index].Path == filepath.Clean(s.workDir) {
+			workspaces[index].Path = place.WorkDir
+		}
 	}
 	request := relayruntime.RunRequest{
 		RequestID:      payload.RequestID,
