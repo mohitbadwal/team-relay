@@ -64,6 +64,14 @@ bin/team-relay app --service-config "$PWD/team-relay.conf" permission guarded_wr
 
 This restarts your connection and clears the approvals you saved.
 
+To use another server, open **Settings**, then **Connection**, and click
+**Change…** beside the server. If the same server only got a new address, enter
+that; your sign-in stays valid. Another server needs an invitation from its admin,
+because it does not know you yet, and it never gets your present sign-in. The app
+uses one server at a time. Nothing changes until the new server has accepted this
+Mac. Then your connection restarts, the approvals you saved are cleared, and new
+agent chats use the new server.
+
 Model overrides and outbound file sharing are optional settings. Skills are
 **always included**—there is no separate skill-install prompt. Joining registers
 the Team Relay MCP in the selected agent at user scope, installs the requester

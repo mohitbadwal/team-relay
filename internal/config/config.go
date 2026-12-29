@@ -110,6 +110,20 @@ func SetPolicyMode(path, mode string) error {
 	if err != nil {
 		return err
 	}
+	return setValues(path, setting{[]string{"profiles", cfg.Receiver.Profile, "policy", "mode"}, mode})
+}
+
+// SetServer changes only the relay address and the file with its credential.
+func SetServer(path, url, tokenFile string) error {
+	return setValues(path, setting{[]string{"relay", "url"}, url}, setting{[]string{"relay", "token_file"}, tokenFile})
+}
+
+type setting struct {
+	keys  []string
+	value string
+}
+
+func setValues(path string, settings ...setting) error {
 	payload, err := privatefs.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read config %s: %w", path, err)
@@ -118,16 +132,18 @@ func SetPolicyMode(path, mode string) error {
 	if err := yaml.Unmarshal(payload, &document); err != nil || len(document.Content) != 1 {
 		return fmt.Errorf("parse config %s: %w", path, err)
 	}
-	node := document.Content[0]
-	for _, key := range []string{"profiles", cfg.Receiver.Profile, "policy", "mode"} {
-		if node = mappingValue(node, key); node == nil {
-			return fmt.Errorf("config %s has no profiles.%s.policy.mode to change", path, cfg.Receiver.Profile)
+	for _, setting := range settings {
+		node, name := document.Content[0], strings.Join(setting.keys, ".")
+		for _, key := range setting.keys {
+			if node = mappingValue(node, key); node == nil {
+				return fmt.Errorf("config %s has no %s to change", path, name)
+			}
 		}
+		if node.Kind != yaml.ScalarNode {
+			return fmt.Errorf("config %s: %s is not a plain value", path, name)
+		}
+		node.SetString(setting.value)
 	}
-	if node.Kind != yaml.ScalarNode {
-		return fmt.Errorf("config %s: policy.mode is not a plain value", path)
-	}
-	node.SetString(mode)
 	if payload, err = yaml.Marshal(&document); err != nil {
 		return err
 	}

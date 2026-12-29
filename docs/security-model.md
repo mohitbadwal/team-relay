@@ -59,6 +59,11 @@ teammate's computer.
   artifact sandboxes. Files are created privately rather than created
   permissively and repaired afterward; loading fails if a file's
   platform-specific privacy check no longer passes.
+- Changing the relay address in the app sends the present device credential to
+  the new address only when the person says it is the same server. Joining another
+  server uses its invitation and a new credential; the previous one stays in its
+  own private file. Before either, an unauthenticated `/v1/server-info` must be
+  answered by a Team Relay.
 - Bootstrap and admin rotation likewise create and durably stage raw admin
   credentials only in current-user-protected client files. Requests carry the
   new token hash and a separately generated retry identity; the relay stores

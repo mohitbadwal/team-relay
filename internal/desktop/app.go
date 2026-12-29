@@ -88,6 +88,8 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 			return nil, errors.New("permission requires read_only or guarded_write")
 		}
 		return a.setPermission(ctx, args[1])
+	case "server":
+		return a.setServer(ctx, in)
 	case "status":
 		var output bytes.Buffer
 		err := lifecycle.Run(ctx, "receiver", "status", a.serviceConfig, false, &output, &output)

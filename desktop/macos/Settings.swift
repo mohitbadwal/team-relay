@@ -199,9 +199,13 @@ private struct ApprovalSettings: View {
 private struct ConnectionSettings: View {
     @ObservedObject var model: AppModel
     @State private var asking: String? // The action that would interrupt a run.
+    @State private var changing = false
     var body: some View {
         Section {
-            LabeledContent("Server") { Text(verbatim: model.agent.server).textSelection(.enabled) }
+            LabeledContent("Server") {
+                HStack { Text(verbatim: model.agent.server).textSelection(.enabled); Button(changing ? "Cancel" : "Change…") { changing.toggle() }.disabled(model.settingUp) }
+            }
+            if changing { ServerForm(model: model) { changing = false } }
             LabeledContent("Status", value: !model.running ? "Disconnected" : model.problem == nil ? "Connected" : "Can’t reach the server")
             Toggle(isOn: Binding(get: { model.running }, set: { act($0 ? "start" : "stop") })) { Text("Receive requests"); Text("When off, teammates can’t reach you. You can still ask them.") }
         }
@@ -221,6 +225,38 @@ private struct ConnectionSettings: View {
         } message: { Text("This may interrupt that work.") }
     }
     private func act(_ action: String) { if model.busy && action != "start" { asking = action } else { model.app.performService(action) } }
+}
+
+private struct ServerForm: View {
+    @ObservedObject var model: AppModel
+    let done: () -> Void
+    @State private var address = ""
+    @State private var invite = ""
+    @State private var trusted = false // The network, for an address without encryption.
+    // Never preselected: "the same server" sends it this Mac's sign-in, which
+    // another server's owner could use.
+    @State private var another: Bool?
+    private var plain: Bool { address.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("http://") }
+    private var missing: Bool { another == nil || address.trimmingCharacters(in: .whitespaces).isEmpty || another == true && invite.trimmingCharacters(in: .whitespaces).isEmpty || plain && !trusted }
+    var body: some View {
+        TextField("New address", text: $address, prompt: Text(verbatim: "https://relay.your-team.com"))
+        Picker("This is", selection: $another) {
+            Text("The same server at a new address").tag(Bool?.some(false))
+            Text("Another server").tag(Bool?.some(true))
+        }.pickerStyle(.radioGroup)
+        if another == true {
+            SecureField("Invitation", text: $invite, prompt: Text("Paste the invitation from its admin"))
+            Text("You leave your present server. To return to it, you need a new invitation.").foregroundStyle(.secondary)
+        }
+        if plain {
+            Toggle(isOn: $trusted) { Text("I trust this network"); Text("An http:// address sends your sign-in, messages and files without encryption.").foregroundStyle(.secondary) }
+        }
+        LabeledContent {
+            if model.settingUp { ProgressView().controlSize(.small) }
+            Button(another == true ? "Join server" : "Save address") { model.app.changeServer(address, invite: another == true ? invite : "", done: done) }
+                .buttonStyle(.borderedProminent).disabled(missing || model.settingUp || model.busy)
+        } label: { Text(model.busy ? "You can change it when your agent is free." : "This clears the approvals you saved.").foregroundStyle(.secondary) }
+    }
 }
 
 let notificationSettings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "")")!
@@ -275,6 +311,24 @@ extension RelayApp {
                 self.setupBusy = false; self.model.settingUp = false
                 if case .success(let value) = found, let info = value as? [String: Any] { self.take(info) }
                 self.refresh()
+            }
+        }
+    }
+
+    func changeServer(_ address: String, invite: String, done: @escaping () -> Void) {
+        guard !setupBusy else { return }
+        setupBusy = true; model.settingUp = true; model.notice = nil
+        call(["server"], input: ["server": address, "invite": invite]) { result in
+            self.call(["info"]) { found in // It shows what was really saved.
+                self.setupBusy = false; self.model.settingUp = false
+                if case .success(let value) = found, let info = value as? [String: Any] { self.take(info) }
+                switch result {
+                case .success:
+                    self.model.notice = Notice(title: "Your server was changed", detail: "Agent chats that are open still use the old one. Start a new chat to use \(self.model.agent.server).")
+                    done()
+                case .failure(let error): self.showError(error.localizedDescription)
+                }
+                self.refresh(); self.loadPeople()
             }
         }
     }
