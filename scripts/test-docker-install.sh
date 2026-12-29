@@ -213,7 +213,9 @@ compose down
 assert_rerun_state 0.0.0.0
 
 printf 'Checking that a plain rerun preserves the selected binding.\n'
-./install-docker </dev/null
+./install-docker --no-build </dev/null > "$test_dir/no-build"
+if grep -F 'Building' "$test_dir/no-build" >/dev/null; then fail "--no-build built an image"; fi
+if TEAM_RELAY_IMAGE=team-relay-missing:none ./install-docker --no-build </dev/null >/dev/null 2>&1; then fail "--no-build accepted a missing image"; fi
 assert_rerun_state 0.0.0.0
 
 printf 'Returning the existing installation to loopback-only binding.\n'
