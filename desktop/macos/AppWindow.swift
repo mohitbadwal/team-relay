@@ -364,6 +364,12 @@ private struct Facts: View {
     }
 }
 
+// The receiver takes no decision while an agent runs, so that a teammate's run
+// cannot approve anything itself.
+private struct AfterThisRun: View {
+    var body: some View { Text("Your agent is working on another request. You can choose here when it finishes.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+}
+
 private struct ApprovePane: View {
     @ObservedObject var model: AppModel
     let item: Incoming
@@ -414,17 +420,17 @@ private struct ApprovePane: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 10) {
-                if !replying { summary.fixedSize(horizontal: false, vertical: true) }
+                if model.busy { AfterThisRun() } else if !replying { summary.fixedSize(horizontal: false, vertical: true) }
                 HStack {
-                    Button("Decline") { model.app.decline(item.id) }
+                    Button("Decline") { model.app.decline(item.id) }.disabled(model.busy)
                     Button(replying ? "Let my agent answer" : "Reply myself") { replying.toggle() }
                     Spacer()
                     if replying {
-                        Button("Send reply") { model.app.decide(item.id, ["reply", item.id], input: ["answer": reply]) }.buttonStyle(.borderedProminent).disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Send reply") { model.app.decide(item.id, ["reply", item.id], input: ["answer": reply]) }.buttonStyle(.borderedProminent).disabled(model.busy || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } else {
                         // Never plain Return: this may open while someone types.
                         Button(ownChat || !level.hasSuffix("always") || level == "ask_always" ? "Allow" : "Always allow") { model.app.decide(item.id, ["approve", item.id, ownChat ? "ask_always" : level] + (ownChat ? [chatID ?? ""] : [])) }
-                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(ownChat && chatID == nil).help("Command-Return")
+                            .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(model.busy || ownChat && chatID == nil).help("Command-Return")
                     }
                 }
             }
@@ -453,12 +459,13 @@ private struct InvitePane: View {
     var body: some View {
         Pane(title: "\(item.name) wants to show you a screen", detail: "") {
             Text("It opens in its own window. \(item.name) sees where you point. You can’t click or type on their Mac.")
+            if model.busy && !joining { AfterThisRun() }
             if joining { ProgressView("Connecting. This can take up to 20 seconds on another network.").controlSize(.small) }
         } footer: {
             HStack {
-                if joining { Button("Cancel") { model.app.cancelJoin() } } else { Button("Decline") { model.app.decline(item.id) } }
+                if joining { Button("Cancel") { model.app.cancelJoin() } } else { Button("Decline") { model.app.decline(item.id) }.disabled(model.busy) }
                 Spacer()
-                Button("Join") { model.app.open(item.id) }.buttonStyle(.borderedProminent).disabled(model.connecting != nil)
+                Button("Join") { model.app.open(item.id) }.buttonStyle(.borderedProminent).disabled(model.busy || model.connecting != nil)
             }
         }
     }

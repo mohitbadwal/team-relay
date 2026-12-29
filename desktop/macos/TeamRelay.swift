@@ -171,17 +171,23 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
                 self.polling = false
                 switch result {
                 case .success(let value):
-                    self.busy = false
+                    let wasBusy = self.busy; self.busy = false
                     let records = (value as? [String: Any])?["requests"] as? [[String: Any]] ?? []
                     let waiting = records.compactMap { $0["notice"] as? [String: Any] }.filter { $0["status"] as? String == "awaiting_approval" && self.model.decided[$0["request_id"] as? String ?? ""] == nil }
                     let gone = Set(self.pending.compactMap { $0["request_id"] as? String }).subtracting(waiting.compactMap { $0["request_id"] as? String })
                     if !gone.isEmpty, Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(gone)) }
                     self.pending = waiting; self.announceRequests()
+                    if wasBusy && self.model.choosing == nil { self.opened() } // It could not be read until now.
                 case .failure(let error):
                     // The daemon intentionally locks sensitive approval reads
                     // during execution; don't bypass that guard for the UI.
                     self.busy = error.localizedDescription.contains("while a teammate runtime is active")
-                    if self.busy { self.pending = [] }
+                    // What was already waiting still is, except what now runs
+                    // under a saved approval or is too old to answer.
+                    if self.busy {
+                        let started = Set(self.model.activity.map(\.id))
+                        self.pending.removeAll { started.contains($0["request_id"] as? String ?? "") || (goDate($0["expires_at"] as? String ?? "") ?? .distantFuture) < Date() }
+                    }
                 }
                 self.rebuildMenu()
             }
