@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	relayruntime "github.com/mohitbadwal/team-relay/internal/runtime"
 )
@@ -14,6 +15,8 @@ type Controller struct {
 	adapter relayruntime.Adapter
 	store   SessionStore
 	sem     chan struct{}
+	// Whether the last probe found that one run can be made read-only.
+	readOnlyRuns atomic.Bool
 
 	locksMu sync.Mutex
 	locks   map[string]*conversationLock
@@ -42,6 +45,14 @@ func NewController(adapter relayruntime.Adapter, store SessionStore, maxConcurre
 	}, nil
 }
 
+// readOnlyRun is the policy request for a run that may only read. The adapter
+// intersects it with the recipient's policy, so it never adds a permission.
+var readOnlyRun = &relayruntime.PolicyRequest{Mode: relayruntime.PolicyReadOnly}
+
+// SupportsReadOnlyRun reports whether this runtime can enforce a read-only run
+// below the recipient's own policy. It is false until Probe has succeeded.
+func (c *Controller) SupportsReadOnlyRun() bool { return c.readOnlyRuns.Load() }
+
 func (c *Controller) RuntimeID() string { return c.adapter.ID() }
 
 func (c *Controller) ConfiguredPolicy() relayruntime.Policy { return c.adapter.ConfiguredPolicy() }
@@ -62,6 +73,8 @@ func (c *Controller) Probe(ctx context.Context) (relayruntime.Capabilities, erro
 	if err := relayruntime.ValidatePolicySupport(capabilities, c.adapter.ConfiguredPolicy()); err != nil {
 		return capabilities, err
 	}
+	readOnly, err := relayruntime.EffectivePolicy(c.adapter.ConfiguredPolicy(), readOnlyRun)
+	c.readOnlyRuns.Store(err == nil && relayruntime.SupportsPolicy(capabilities, readOnly))
 	return capabilities, nil
 }
 

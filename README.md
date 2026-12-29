@@ -258,7 +258,8 @@ created it. A future request can match only when it uses the same approved
 workspace aliases or a subset, asks for the same or a weaker mode for each, and
 does not exceed the approved attachment count or total decoded bytes. A grant
 created without attachments cannot automatically approve a request with files.
-Any broader request returns to manual approval.
+Any broader request returns to manual approval. An approval given to a request
+that ran read-only covers only requests that run read-only too.
 
 A grant skips only repeated human prompting. It never expands the recipient's
 runtime, model, workspace, write, shell, MCP, network, tool, or environment

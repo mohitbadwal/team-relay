@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -534,7 +535,7 @@ func (s *Service) allowOnceWithApprovalForNotice(ctx context.Context, requestID 
 		if err != nil {
 			return "", err
 		}
-		candidate, err := approvalCandidateForNotice(record.Notice)
+		candidate, err := s.approvalCandidate(record.Notice)
 		if err != nil {
 			return "", err
 		}
@@ -694,7 +695,7 @@ func (s *Service) approveLocked(ctx context.Context, requestID string, level App
 	if err := s.validateNotice(record.Notice); err != nil {
 		return ApprovalResult{}, err
 	}
-	candidate, err := approvalCandidateForNotice(record.Notice)
+	candidate, err := s.approvalCandidate(record.Notice)
 	if err != nil {
 		return ApprovalResult{}, err
 	}
@@ -775,6 +776,12 @@ func (s *Service) RevokeApprovalGrant(grantID string) error {
 	return nil
 }
 
+func (s *Service) approvalCandidate(notice protocol.RequestNotice) (ApprovalCandidate, error) {
+	candidate, err := approvalCandidateForNotice(notice)
+	candidate.AccessScope.ReadsOnly = s.readsOnly(notice.RequestedAccess)
+	return candidate, err
+}
+
 func approvalCandidateForNotice(notice protocol.RequestNotice) (ApprovalCandidate, error) {
 	var attachmentBytes int64
 	for _, descriptor := range notice.Attachments {
@@ -814,7 +821,7 @@ func (s *Service) ensurePreparedStandingGrant(requestID string, operation mutati
 	if err != nil {
 		return mutationRecord{}, err
 	}
-	candidate, err := approvalCandidateForNotice(record.Notice)
+	candidate, err := s.approvalCandidate(record.Notice)
 	if err != nil {
 		return mutationRecord{}, err
 	}
@@ -873,7 +880,7 @@ func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestN
 	if !ok || current.Notice.Status != protocol.StatusAwaitingApproval || current.Notice.RequiresPerson {
 		return
 	}
-	candidate, err := approvalCandidateForNotice(current.Notice)
+	candidate, err := s.approvalCandidate(current.Notice)
 	if err != nil {
 		s.logger.Warn("standing approval candidate was invalid", "request_id", notice.RequestID, "error", relayruntime.SafeSummary(err.Error()))
 		return
@@ -1517,6 +1524,9 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 			entry.Approval, entry.Context = operation.ApprovalLevel, record.Notice.Context
 			if operation.Reply == "" {
 				entry.Runtime, entry.WorkDir, entry.Policy = s.controller.RuntimeID(), s.workDir, string(s.controller.ConfiguredPolicy().Mode)
+				if s.readsOnly(payload.RequestedAccess) {
+					entry.Policy = string(relayruntime.PolicyReadOnly)
+				}
 			}
 		})
 	}
@@ -1591,9 +1601,12 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 		Prompt:         payload.Prompt,
 		Workspaces:     workspaces,
 	}
+	if s.readsOnly(payload.RequestedAccess) {
+		request.RequestedPolicy = readOnlyRun
+	}
 	if sandbox != nil {
 		request.Attachments = append([]string(nil), sandbox.Attachments...)
-		if s.controller.ConfiguredPolicy().AllowWrites {
+		if s.controller.ConfiguredPolicy().AllowWrites && request.RequestedPolicy == nil {
 			request.ReturnDirectory = sandbox.ReturnDirectory
 		}
 	}
@@ -1798,7 +1811,19 @@ func (s *Service) validateNotice(notice protocol.RequestNotice) error {
 	return err
 }
 
+// readsOnly reports whether a request asks for less than the recipient's policy
+// allows: it names workspaces, all of them read_only, where writes are allowed.
+// A runtime has one policy for a whole run, so that whole run is read-only.
+func (s *Service) readsOnly(requested []protocol.RequestedAccess) bool {
+	return len(requested) > 0 && s.controller.ConfiguredPolicy().AllowWrites &&
+		!slices.ContainsFunc(requested, func(access protocol.RequestedAccess) bool { return access.Mode != protocol.PermissionReadOnly })
+}
+
 func (s *Service) resolveRequestedWorkspaces(requested []protocol.RequestedAccess) ([]relayruntime.Workspace, error) {
+	readsOnly := s.readsOnly(requested)
+	if readsOnly && !s.controller.SupportsReadOnlyRun() {
+		return nil, fmt.Errorf("this request asks for read_only access, which runtime %q cannot enforce while the recipient policy allows writes; reply yourself, or ask for it again without read_only", s.controller.RuntimeID())
+	}
 	result := make([]relayruntime.Workspace, 0, len(requested))
 	seen := make(map[string]struct{}, len(requested))
 	for _, access := range requested {
@@ -1811,8 +1836,8 @@ func (s *Service) resolveRequestedWorkspaces(requested []protocol.RequestedAcces
 			return nil, fmt.Errorf("workspace alias %q was requested more than once", alias)
 		}
 		seen[alias] = struct{}{}
-		if access.Mode == protocol.PermissionReadOnly && s.controller.ConfiguredPolicy().AllowWrites {
-			return nil, fmt.Errorf("workspace alias %q requests read_only access, which this runtime cannot enforce while the recipient policy allows writes", alias)
+		if access.Mode == protocol.PermissionReadOnly && s.controller.ConfiguredPolicy().AllowWrites && !readsOnly {
+			return nil, fmt.Errorf("workspace alias %q requests read_only access beside a workspace to write in, which a runtime cannot enforce in one run", alias)
 		}
 		mode := relayruntime.WorkspaceReadOnly
 		if access.Mode == protocol.PermissionGuardedWrite && s.controller.ConfiguredPolicy().AllowWrites {

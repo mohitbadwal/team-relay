@@ -86,7 +86,7 @@ func TestWorkDirFingerprintUsesValidatedRuntimeRoot(t *testing.T) {
 	}
 }
 
-func TestReadOnlyCommandUsesReadOnlyToolAllowlistAndDropsIncompatibleSession(t *testing.T) {
+func TestReadOnlyCommandUsesReadOnlyToolAllowlist(t *testing.T) {
 	local, _ := relayruntime.DefaultPolicy(relayruntime.PolicyGuardedWrite)
 	readOnly, _ := relayruntime.DefaultPolicy(relayruntime.PolicyReadOnly)
 	adapter, err := New(Config{WorkDir: t.TempDir(), Policy: local})
@@ -102,13 +102,22 @@ func TestReadOnlyCommandUsesReadOnlyToolAllowlistAndDropsIncompatibleSession(t *
 	if slices.Contains(args, "--model") {
 		t.Fatalf("blank recipient model should preserve the runtime's local default: %#v", args)
 	}
-	for _, forbidden := range []string{"Bash", "Edit", "Write", "WebFetch", "WebSearch", "--resume"} {
-		if slices.Contains(args, forbidden) || strings.Contains(joined, "--resume "+forbidden) {
+	for _, forbidden := range []string{"Bash", "Edit", "Write", "WebFetch", "WebSearch"} {
+		if slices.Contains(args, forbidden) {
 			t.Fatalf("read-only arguments contain %q: %#v", forbidden, args)
 		}
 	}
-	if resumed != nil {
-		t.Fatalf("stronger session was resumed under read-only policy: %#v", resumed)
+	// It may continue the recipient's own session with fewer permissions.
+	if resumed == nil || !strings.Contains(joined, "--resume write-session") {
+		t.Fatalf("read-only run did not continue the session: %#v", args)
+	}
+	// What was approved only for reading must not reach a run that can write.
+	args, widened := adapter.commandArgs(relayruntime.RunRequest{Session: resumed}, local, "/private/runtime/mcp.json")
+	if widened != nil || slices.Contains(args, "--resume") {
+		t.Fatalf("read-only session was resumed with write permissions: %#v", args)
+	}
+	if _, again := adapter.commandArgs(relayruntime.RunRequest{Session: resumed}, readOnly, "/private/runtime/empty-mcp.json"); again == nil {
+		t.Fatal("read-only session was not resumed by a read-only run")
 	}
 }
 
