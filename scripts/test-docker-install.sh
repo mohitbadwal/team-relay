@@ -246,7 +246,10 @@ printf 'Turning on HTTPS, and off again.\n'
   relay_config_set TEAM_RELAY_BIND_ADDRESS 127.0.0.1
   relay_config_set TEAM_RELAY_DOMAIN relay.localhost
 )
-compose up -d --no-deps https
+if ! compose up -d --no-deps https; then
+  { sudo -n ss -tanp || ss -tan; } 2>/dev/null | grep -E ':(80|443) ' >&2 || true
+  fail "Caddy did not start; ports 80 and 443 must be free (sockets that use them are listed above)"
+fi
 attempt=0
 until compose exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$test_dir/https-root.crt" 2>/dev/null; do
   attempt=$((attempt + 1))
