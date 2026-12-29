@@ -101,7 +101,13 @@ teammate's computer.
 - `GET /v1/outbox` returns only requests the calling device sent, without prompts
   or answers.
 - While a teammate's request runs, the local control API stays locked except for
-  health and stopping a run, which can only end work.
+  health and stopping a run, which can only end work. The Mac app still lists who
+  is waiting: it reads the same approval-safe metadata from `pending_requests.json`,
+  which any process of this user could already read. The whole request and every
+  decision stay behind the lock.
+- A standing grant starts only requests sent less than 30 minutes ago. Ordinary
+  requests wait up to eight hours by default, so an older one asks the recipient
+  even when a grant covers it.
 - Approval grants are private recipient-local state. The requester cannot ask
   for, select, or inspect them. `ask_always` authorizes only the current request
   and stores no grant. `conversation_30m` is bound to the conversation and its

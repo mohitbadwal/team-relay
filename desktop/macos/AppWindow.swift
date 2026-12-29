@@ -19,7 +19,7 @@ struct Person: Identifiable, Equatable {
 struct Sharing: Equatable { var name: String, what: String, joined = false, viaRelay = false }
 struct Watching: Equatable { var name: String, minimized: Bool, viaRelay: Bool }
 struct Incoming: Identifiable, Equatable {
-    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String
+    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String, sent: Date?, saved: String
     private let details: [[String]]
     var facts: [(String, String)] { details.map { ($0[0], $0[1]) } }
     init(_ notice: [String: Any]) {
@@ -28,7 +28,9 @@ struct Incoming: Identifiable, Equatable {
         let modes = (notice["requested_access"] as? [[String: Any]] ?? []).map { $0["mode"] as? String }
         readsOnly = !modes.isEmpty && modes.allSatisfy { $0 == "read_only" }
         let context = RequestDetails(notice["context"]); about = context.short; project = context.project; details = context.facts
+        sent = goDate(notice["created_at"] as? String ?? ""); saved = notice["saved_approval"] as? String ?? ""
     }
+    var queued: Bool { saved == "queued" } // A saved approval starts it once the agent has room.
 }
 // The whole request, which the notice only previews.
 struct Proposal: Equatable {
@@ -75,6 +77,7 @@ struct RequestDetails {
 }
 // Go writes nanoseconds, which the formatter does not accept.
 func goDate(_ text: String) -> Date? { ISO8601DateFormatter().date(from: text.replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression)) }
+func clock(_ date: Date) -> String { Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.day().month(.abbreviated).hour().minute()) }
 struct Activity: Identifiable, Equatable {
     let sent: Bool, unread: Bool, forPerson: Bool, about: String
     // The requester here is the person on the other side: who asked, or who was asked.
@@ -439,7 +442,7 @@ private struct ApprovePane: View {
     }
 
     var body: some View {
-        Pane(title: item.title, detail: item.forPerson ? "\(item.name) sent this to you" : "\(item.name) wants to ask your agent") {
+        Pane(title: item.title, detail: (item.forPerson ? "\(item.name) sent this to you" : "\(item.name) wants to ask your agent") + (item.sent.map { ", " + clock($0) } ?? "")) {
             Quote(text: proposal?.prompt ?? item.preview + (item.preview.utf8.count < 240 ? "" : "…"), person: item.name)
             // The preview is cut short, so nobody may allow it unread.
             if proposal == nil && !model.busy {
@@ -451,6 +454,7 @@ private struct ApprovePane: View {
                 } else { ProgressView("Loading the whole request…").controlSize(.small) }
             }
             Facts(facts: item.facts + [("Files", (proposal?.files ?? []).joined(separator: "\n")), ("Asks for", (proposal?.access ?? []).joined(separator: "\n"))])
+            if item.saved == "too_old" { Text("Your saved approval only starts requests less than 30 minutes old, so please choose.").fixedSize(horizontal: false, vertical: true) }
             if replying {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Your reply").fontWeight(.semibold)
@@ -482,7 +486,7 @@ private struct ApprovePane: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 10) {
-                if model.busy { AfterThisRun() } else if !replying { summary.fixedSize(horizontal: false, vertical: true) }
+                if item.queued { Text("You allowed \(item.name) before, so this starts by itself when your agent has finished its current work.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } else if model.busy { AfterThisRun() } else if !replying { summary.fixedSize(horizontal: false, vertical: true) }
                 HStack {
                     Button("Decline") { model.app.decline(item.id) }.disabled(model.busy)
                     Button(replying ? "Let my agent answer" : "Reply myself") { replying.toggle() }
@@ -616,9 +620,8 @@ private struct ActivityPane: View {
     @State private var copied = false
     @State private var ending = false
     private var resumable: Bool { item.runtime == "claude-code" && !item.session.isEmpty && item.finished != nil }
-    private var time: String { Calendar.current.isDateInToday(item.started) ? item.started.formatted(date: .omitted, time: .shortened) : item.started.formatted(.dateTime.day().month(.abbreviated).hour().minute()) }
     var body: some View {
-        Pane(title: item.title, detail: (item.sent ? "You asked \(item.requester), " : "\(item.requester) asked, ") + time) {
+        Pane(title: item.title, detail: (item.sent ? "You asked \(item.requester), " : "\(item.requester) asked, ") + clock(item.started)) {
             if let asked = model.proposals[item.id]?.prompt { Quote(text: asked, person: item.requester) }
             HStack(spacing: 7) { if item.working { ProgressView().controlSize(.small) }; Text(item.summary).fontWeight(.semibold) }
             Facts(facts: [("About", item.about)] + (item.sent || item.folder.isEmpty ? [] : [("Folder", shortPath(item.folder)), ("Access", item.policy == "read_only" ? "Read-only" : "Could change files and run commands")]))
@@ -1019,12 +1022,13 @@ extension RelayApp {
         window.makeKeyAndOrderFront(nil)
     }
 
+    var needingYou: Int { model.incoming.filter { !$0.queued }.count }
     func syncModel() {
         model.set(\.enrolled, enrolled); model.set(\.running, running); model.set(\.busy, busy)
         model.set(\.incoming, pending.map(Incoming.init))
         if model.place == nil, let first = model.incoming.first.map({ Place.request($0.id) }) ?? model.people.first.map({ Place.person($0.id) }) { model.place = first }
         if let window = viewerWindow, let watched = watched { model.set(\.watching, Watching(name: watched.name, minimized: window.isMiniaturized, viaRelay: watched.viaRelay)) } else { model.set(\.watching, nil) }
-        NSApp.dockTile.badgeLabel = pending.isEmpty ? nil : "\(pending.count)"
+        NSApp.dockTile.badgeLabel = needingYou == 0 ? nil : "\(needingYou)"
     }
 
     func loadPeople(then done: @escaping () -> Void = {}) {
@@ -1128,8 +1132,14 @@ extension RelayApp {
 
     // One request at a time, so that each notification opens its own.
     func announceRequests() {
-        for item in pending.map(Incoming.init) where seen.insert(item.id).inserted && wants("notifyAsks") {
-            tellPerson(item.id, item.isScreen ? "\(item.name) wants to show you a screen" : item.forPerson ? "\(item.name) sent you a message" : "\(item.name) is asking your agent", item.isScreen ? "Join to see it" : item.title, kind: item.isScreen ? "screen" : "request")
+        for item in pending.map(Incoming.init) where !item.queued {
+            let new = seen.insert(item.id).inserted, kind = item.isScreen ? "screen" : "request"
+            guard wants("notifyAsks") else { continue }
+            if new {
+                if busy { toldEarly.insert(item.id) }
+                tellPerson(item.id, item.isScreen ? "\(item.name) wants to show you a screen" : item.forPerson ? "\(item.name) sent you a message" : "\(item.name) is asking your agent",
+                    (item.isScreen ? "" : item.title + "\n") + (busy ? "You can answer when your agent finishes its current work." : item.isScreen ? "Join to see it" : ""), kind: busy ? "later" : kind)
+            } else if !busy && toldEarly.remove(item.id) != nil { tellPerson(item.id, "You can answer \(item.name) now", item.title, kind: kind) }
         }
     }
     func announceAnswers() {

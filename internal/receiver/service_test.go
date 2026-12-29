@@ -1283,6 +1283,7 @@ func executionNotice(payload protocol.ExecutionPayload, status protocol.RequestS
 		PromptSHA256:         hex.EncodeToString(digest[:]),
 		RequestedAccess:      append([]protocol.RequestedAccess(nil), payload.RequestedAccess...),
 		Attachments:          append([]protocol.ArtifactDescriptor(nil), payload.Attachments...),
+		CreatedAt:            time.Now().UTC(),
 		ExpiresAt:            payload.ExpiresAt,
 	}
 }

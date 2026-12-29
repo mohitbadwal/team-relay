@@ -103,7 +103,10 @@ requests still work, without these details or what you asked.
 
 Click the Team Relay icon in the menu bar to open the window at whatever is
 waiting for you. A new request arrives as a notification with a sound; clicking
-it opens that request, and nothing is allowed from the notification itself. In
+it opens that request, and nothing is allowed from the notification itself. While
+your agent works for one teammate you still hear about others, and can answer them
+when it finishes. A question waits up to 8 hours, a message 24. A saved approval
+starts only requests less than 30 minutes old; you are asked about older ones. In
 the window you can:
 
 - Allow a request once, for this conversation for 30 minutes, always for that

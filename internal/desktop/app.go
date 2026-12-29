@@ -123,6 +123,12 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		}
 		cliArgs := []string{"--config", a.settings.ConfigPath, "--state-dir", a.settings.StateDir, "--control-address", a.settings.ControlAddress}
 		payload, err := command(ctx, stdin, a.settings.Executable, append(cliArgs, args...)...)
+		if err != nil && args[0] == "pending" && a.controlStatus(ctx, "/v1/pending") == http.StatusLocked {
+			// The person may know who is waiting. Reading a whole request and
+			// deciding stay locked until the run ends.
+			requests, err := receiver.ReadPending(a.settings.StateDir)
+			return map[string]any{"requests": requests, "busy": true}, err
+		}
 		if err != nil {
 			return nil, err
 		}

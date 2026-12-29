@@ -207,7 +207,7 @@ private struct ConnectionSettings: View {
             }
             if changing { ServerForm(model: model) { changing = false } }
             LabeledContent("Status", value: !model.running ? "Disconnected" : model.problem == nil ? "Connected" : "Can’t reach the server")
-            Toggle(isOn: Binding(get: { model.running }, set: { act($0 ? "start" : "stop") })) { Text("Receive requests"); Text("When off, teammates can’t reach you. You can still ask them.") }
+            Toggle(isOn: Binding(get: { model.running }, set: { act($0 ? "start" : "stop") })) { Text("Receive requests"); Text("When off, teammates can’t reach you, and you can’t ask them.") }
         }
         Section("Something not working?") {
             HStack {
