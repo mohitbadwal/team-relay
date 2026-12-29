@@ -1520,7 +1520,7 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 	if !strings.HasPrefix(payload.Prompt, protocol.ScreenInvitePrefix) {
 		s.recordActivity(requestID, true, func(entry *ActivityEntry) {
 			entry.Requester, entry.Title, entry.Status = payload.RequesterDisplayName, payload.Title, protocol.StatusRunning
-			entry.StartedAt, entry.FinishedAt, entry.Error = time.Now().UTC(), nil, "" // A retry starts afresh.
+			entry.StartedAt, entry.FinishedAt, entry.Error, entry.Steps = time.Now().UTC(), nil, "", nil // A retry starts afresh.
 			entry.Approval, entry.Context = operation.ApprovalLevel, record.Notice.Context
 			if operation.Reply == "" {
 				entry.Runtime, entry.WorkDir, entry.Policy = s.controller.RuntimeID(), s.workDir, string(s.controller.ConfiguredPolicy().Mode)
@@ -1612,6 +1612,11 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 	}
 	result, err := s.controller.Execute(ctx, request, relayruntime.EventSinkFunc(func(_ context.Context, event relayruntime.Event) error {
 		s.logger.Info("recipient runtime progress", "request_id", requestID, "event", event.Type, "tool", event.Tool, "summary", event.Summary)
+		if event.Detail != "" {
+			s.recordActivity(requestID, false, func(entry *ActivityEntry) {
+				entry.addStep(ActivityStep{At: event.At, Text: event.Detail, Said: event.Type == relayruntime.EventProgress})
+			})
+		}
 		return nil
 	}))
 	if err != nil {
@@ -1703,6 +1708,9 @@ func (s *Service) replayPreparedResult(ctx context.Context, operation mutationRe
 		entry.finish(operation.Result.State)
 		entry.Answer, entry.Error = operation.Result.Answer, operation.Result.Error
 		entry.AnsweredByPerson = operation.Result.AnsweredByPerson
+		if entry.Answer != "" {
+			entry.Steps = nil // The answer says it better.
+		}
 	})
 	mutation, err := s.client.SubmitResult(ctx, operation.RequestID, *operation.Result)
 	if err != nil {

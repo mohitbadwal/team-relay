@@ -3,6 +3,7 @@ package receiver
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +59,45 @@ func TestActivityRecordsRunsAndRepliesButNotScreenInvitations(t *testing.T) {
 				t.Fatalf("entry = %+v", got)
 			}
 		})
+	}
+}
+
+func TestActivityCanBeReadWhileStepsAreWritten(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("only the Mac app reads the file of a running receiver")
+	}
+	dir := t.TempDir() + "/state"
+	if err := privatefs.EnsureDirectory(dir); err != nil {
+		t.Fatal(err)
+	}
+	log := activityLog{path: activityPath(dir)}
+	step := func(entry *ActivityEntry) { entry.addStep(ActivityStep{Text: "Read a.go"}) }
+	if err := log.update("req_1", true, step); err != nil {
+		t.Fatal(err)
+	}
+	written := make(chan error, 1)
+	go func() {
+		for range 300 {
+			if err := log.update("req_1", false, step); err != nil {
+				written <- err
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		written <- nil
+	}()
+	for reads := 0; ; reads++ {
+		if entries, err := ReadActivity(dir); err != nil || len(entries) != 1 || len(entries[0].Steps) == 0 {
+			t.Fatalf("read %d: entries = %+v, error %v", reads, entries, err)
+		}
+		select {
+		case err := <-written:
+			if err != nil {
+				t.Fatal(err)
+			}
+			return
+		default:
+		}
 	}
 }
 

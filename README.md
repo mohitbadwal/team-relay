@@ -78,7 +78,9 @@ installation is reported, never silently overwritten.
 After setup, the Team Relay window shows your teammates, anything waiting for you,
 and what is being shared. **Activity** shows what you asked and what teammates
 asked you: what needs you, what is waiting or being worked on now, and earlier
-answers. You are notified when an answer arrives. Entries stay on this Mac for 30
+answers. While your agent works for a teammate, you see there what it says and
+which commands and files it uses; the teammate does not. You are notified when an
+answer arrives. Entries stay on this Mac for 30
 days, or until you clear them; answers you have not read stay longer. Closing the
 window leaves the app in the Dock and menu bar.
 

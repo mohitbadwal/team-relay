@@ -400,6 +400,15 @@ func TestPostApprovalConfigReplacementCannotReachCodexChild(t *testing.T) {
 			t.Fatalf("normalized event leaked raw input: %#v", event)
 		}
 	}
+	var details []string
+	for _, event := range events {
+		if event.Detail != "" {
+			details = append(details, event.Detail)
+		}
+	}
+	if got := strings.Join(details, "|"); !strings.HasPrefix(got, "Run ") || strings.Contains(got, "private-value") || !strings.HasSuffix(got, "|There are 42 files.") || len(details) != 2 {
+		t.Fatalf("steps for the person here = %q", got)
+	}
 
 	data, err := os.ReadFile(capturePath)
 	if err != nil {

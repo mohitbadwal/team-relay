@@ -87,6 +87,7 @@ func Emit(ctx context.Context, sink EventSink, event Event) error {
 	}
 	event.Summary = SafeSummary(event.Summary)
 	event.Tool = SafeSummary(event.Tool)
+	event.Detail = SafeSummary(event.Detail)
 	return SinkOrDiscard(sink).Emit(ctx, event)
 }
 
