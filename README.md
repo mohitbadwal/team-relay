@@ -295,12 +295,26 @@ this way: only an approved agent run receives them.
 A reply never starts the runtime, works for any pending request, and reaches the
 requester with `answered_by_person: true`. An agent's answer never has that
 mark. The teammate must be online when it is sent; it then waits 24 hours by
-default. The requester's agent still has to check for the answer.
+default.
 
 Update the relay before the clients: an older relay rejects these fields. The
 installer keeps existing skill files, so remove the installed
 `team-relay-requester` and `team-relay-recipient` skills and run Finish setup to
 get the new instructions.
+
+### Hearing back
+
+The agent that sent a request does not have to keep checking for the answer. When
+the request is answered, rejected, expired or cancelled, Team Relay tells the
+session that sent it, and the agent wakes up and reads the result. This needs no
+hook or setting, and works with an older relay.
+
+It works in an open Claude Code terminal session and in Codex, on macOS and
+Linux. Everywhere else, including one-shot runs such as `claude -p` and `codex
+exec`, the agent checks for the answer as before. Keep the session open: once it
+is closed there is nothing to wake, but the agent can still read the answer later.
+Setting Claude Code's `crossSessionInbound` to `hold` or `refuse` also stops these
+messages.
 
 ## Share your screen
 
