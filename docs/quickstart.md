@@ -105,7 +105,7 @@ bin/team-relay setup \
   --name "Alice" \
   --device-name "Alice developer test" \
   --runtime claude-code \
-  --permission read_only \
+  --permission guarded_write \
   --work-dir "$PWD" \
   --workspace repo="$PWD"
 ```
@@ -114,7 +114,10 @@ Available runtimes are `claude-code`, `codex`, and `external`. An external
 runtime also requires `--executable /absolute/path/to/runner`; use
 `--external-id local-agent` for its stable identity and optionally
 `--external-name "Local Agent"` for its display name. Available permission
-profiles are `read_only`, `guarded_write`, and `custom`.
+profiles are `read_only`, `guarded_write`, and `custom`. With `guarded_write`, a
+request you allow can change files, run commands and use the network without
+asking again; see [the runtime guide](runtime-adapters.md). Without
+`--permission`, this command uses `read_only`.
 
 MCP inheritance is provider-specific. Claude Code and external runtimes default
 to `--inherit-mcps=true`; pass `--inherit-mcps=false` to disable it. Codex setup

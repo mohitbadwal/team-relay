@@ -2,6 +2,7 @@ package config
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/mohitbadwal/team-relay/internal/privatefs"
@@ -74,5 +75,45 @@ func writePrivateTestFile(t *testing.T, path string, payload []byte) {
 	}
 	if err := privatefs.AtomicWriteFile(path, payload, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSetPolicyModeChangesOnlyTheActiveProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state", "config.yaml")
+	text := `version: 1
+relay:
+    url: https://relay.example
+receiver:
+    profile: work
+profiles:
+    other:
+        runtime: codex
+        policy:
+            mode: guarded_write
+    work:
+        runtime: claude-code
+        policy:
+            mode: read_only # chosen at setup
+            denied_commands:
+                - git push
+workspaces:
+    repo: /srv/repo
+`
+	writePrivateTestFile(t, path, []byte(text))
+	if err := SetPolicyMode(path, "guarded_write"); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := privatefs.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := strings.Replace(text, "mode: read_only", "mode: guarded_write", 1); string(payload) != want {
+		t.Fatalf("config = %s\nwant %s", payload, want)
+	}
+
+	without := filepath.Join(t.TempDir(), "state", "config.yaml")
+	writePrivateTestFile(t, without, []byte("version: 1\nrelay:\n  url: https://relay.example\n"))
+	if err := SetPolicyMode(without, "guarded_write"); err == nil {
+		t.Fatal("changed a config that has no receiver profile")
 	}
 }

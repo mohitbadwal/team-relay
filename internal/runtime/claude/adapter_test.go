@@ -49,7 +49,7 @@ func TestCommandArgsKeepPromptOutOfArgvAndPreserveLocalContext(t *testing.T) {
 		`--settings {"disableAllHooks":true}`,
 		"--permission-mode auto", "--tools default", "--append-system-prompt",
 		"--strict-mcp-config", "--mcp-config /private/runtime/mcp.json",
-		"--disallowedTools", "Bash(rm *)", "mcp__team-relay",
+		"--disallowedTools", "Bash(rm *)", "Bash(unlink *)", "Bash(find * -delete),", "Bash(find * -delete *)", "mcp__team-relay",
 		"mcp__team-relay__find_teammates", "mcp__team-relay__request_teammate_help",
 		"mcp__team-relay__get_request_status", "mcp__team-relay__continue_teammate_conversation",
 		"mcp__team-relay__cancel_request", "mcp__team-relay__download_teammate_file",

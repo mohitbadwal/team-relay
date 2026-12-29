@@ -281,22 +281,35 @@ esac
 if [ "$runtime_id" = codex ]; then
   cat <<'EOF'
 
-Codex cannot run Team Relay's shell-disabled read_only profile and will fail
-closed. To enroll Codex, explicitly type guarded_write. This still applies the
-recipient-owned command guardrails; the installer will not select it for you.
-For strict read-only access, choose Claude Code or a capable external adapter.
+What may a request you allow do on this machine? You still allow each request.
+  guarded_write  auto mode: edits files, runs commands and uses the network
+                 without asking again. rm and similar commands are blocked, but
+                 this is not a sandbox.
+  custom         you choose in config.yaml
+Codex cannot run read_only, because its shell cannot be turned off. For
+read-only access, choose Claude Code or a capable external adapter.
 EOF
-  printf 'Permission profile (type guarded_write, or custom): '
+  printf 'Permission profile [guarded_write] (guarded_write, custom): '
   IFS= read -r permission_profile
+  permission_profile=${permission_profile:-guarded_write}
   case "$permission_profile" in
     guarded_write|custom) ;;
-    read_only|'') fail "Codex read_only is unsupported; guarded_write must be selected explicitly" ;;
+    read_only) fail "Codex does not support read_only" ;;
     *) fail "permission must be guarded_write or custom for Codex" ;;
   esac
 else
-  printf 'Permission profile [read_only] (read_only, guarded_write, custom): '
+  cat <<'EOF'
+
+What may a request you allow do on this machine? You still allow each request.
+  guarded_write  auto mode: edits files, runs commands and uses the network
+                 without asking again. rm and similar commands are blocked, but
+                 this is not a sandbox.
+  read_only      looks at files, changes nothing
+  custom         you choose in config.yaml
+EOF
+  printf 'Permission profile [guarded_write] (read_only, guarded_write, custom): '
   IFS= read -r permission_profile
-  permission_profile=${permission_profile:-read_only}
+  permission_profile=${permission_profile:-guarded_write}
   case "$permission_profile" in
     read_only|guarded_write|custom) ;;
     *) fail "permission must be read_only, guarded_write, or custom" ;;

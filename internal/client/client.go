@@ -176,6 +176,23 @@ func (c *Client) Enroll(ctx context.Context, request EnrollmentRequest) (*Enroll
 	return &out, nil
 }
 
+// SetPermissionProfile changes this device's own permission profile, which every
+// heartbeat has to match. An older relay answers 404.
+func (c *Client) SetPermissionProfile(ctx context.Context, profile string) error {
+	var out struct {
+		Device struct {
+			PermissionProfile string `json:"permission_profile"`
+		} `json:"device"`
+	}
+	if err := c.doJSON(ctx, http.MethodPut, "/v1/me/permission-profile", nil, map[string]string{"permission_profile": profile}, &out); err != nil {
+		return err
+	}
+	if out.Device.PermissionProfile != profile {
+		return errors.New("the relay did not confirm the permission change")
+	}
+	return nil
+}
+
 func (c *Client) Inbox(ctx context.Context) (*protocol.InboxResponse, error) {
 	var out protocol.InboxResponse
 	if err := c.doJSON(ctx, http.MethodGet, "/v1/inbox", nil, nil, &out); err != nil {

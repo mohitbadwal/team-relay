@@ -533,3 +533,62 @@ func TestOrganizationScopeCannotBeSelectedByCaller(t *testing.T) {
 		t.Fatalf("cross-organization principal error = %v", err)
 	}
 }
+
+func TestDeviceChangesOnlyItsOwnPermissionProfile(t *testing.T) {
+	_, repository := testRedisStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	_, _, admin := bootstrapTestOrganization(t, repository, now)
+	enroll := func(name string) (string, auth.Principal) {
+		invite, _ := auth.NewToken(auth.TokenInvite)
+		if _, err := repository.CreateInvite(ctx, admin, CreateInviteInput{DisplayName: name, ExpiresAt: now.Add(time.Hour), InviteTokenHash: auth.Hash(invite), Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		token, _ := auth.NewToken(auth.TokenDevice)
+		if _, err := repository.Enroll(ctx, invite, EnrollInput{DeviceName: name, Runtime: "claude-code", PermissionProfile: "read_only", DeviceTokenHash: auth.Hash(token), IdempotencyKeyHash: auth.Hash(name), Now: now}); err != nil {
+			t.Fatal(err)
+		}
+		principal, err := repository.Authenticate(ctx, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token, principal
+	}
+	aliceToken, alice := enroll("Alice")
+	bobToken, _ := enroll("Bob")
+	for range 2 { // Asking for the same again is fine and leaves no second audit entry.
+		if device, err := repository.SetPermissionProfile(ctx, alice, "guarded_write"); err != nil || device.PermissionProfile != "guarded_write" || device.ID != alice.DeviceID {
+			t.Fatalf("device = %+v, %v", device, err)
+		}
+	}
+	for token, want := range map[string]string{aliceToken: "guarded_write", bobToken: "read_only"} {
+		if principal, err := repository.Authenticate(ctx, token); err != nil || principal.PermissionMode != want {
+			t.Fatalf("permission mode = %q, %v; want %q", principal.PermissionMode, err, want)
+		}
+	}
+	events, err := repository.ListAuditEvents(ctx, admin, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changes []AuditEvent
+	for _, event := range events {
+		if event.Action == "device.permission_profile_changed" {
+			changes = append(changes, event)
+		}
+	}
+	if len(changes) != 1 || changes[0].ActorDeviceID != alice.DeviceID || changes[0].TargetID != alice.DeviceID || changes[0].Metadata["from"] != "read_only" || changes[0].Metadata["to"] != "guarded_write" {
+		t.Fatalf("audit = %+v", changes)
+	}
+	if _, err := repository.SetPermissionProfile(ctx, alice, "root"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("unknown profile: %v", err)
+	}
+	if _, err := repository.SetPermissionProfile(ctx, admin, "read_only"); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("administrator credential: %v", err)
+	}
+	if _, err := repository.RevokeDevice(ctx, admin, alice.DeviceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repository.SetPermissionProfile(ctx, alice, "read_only"); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("revoked device: %v", err)
+	}
+}

@@ -40,9 +40,18 @@ type PolicyRequest struct {
 	AllowMCPs    *bool      `json:"allow_mcps,omitempty"`
 }
 
+// A * stands for anything. No list can catch every way to delete a file: a
+// script can, and so can a program an agent writes.
 var baselineDeniedCommands = []string{
 	"rm",
 	"rmdir",
+	"unlink",
+	"shred",
+	"git rm",
+	"xargs rm",
+	"find * -delete",
+	"find * -exec rm",
+	"find * -execdir rm",
 	"git reset --hard",
 	"git clean",
 	"git push --force",

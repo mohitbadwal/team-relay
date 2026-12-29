@@ -92,6 +92,49 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+// SetPolicyMode changes only the active profile's policy.mode in the file and
+// keeps everything else in it, including comments.
+func SetPolicyMode(path, mode string) error {
+	cfg, err := Load(path)
+	if err != nil {
+		return err
+	}
+	payload, err := privatefs.ReadFile(path)
+	if err != nil {
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+	var document yaml.Node
+	if err := yaml.Unmarshal(payload, &document); err != nil || len(document.Content) != 1 {
+		return fmt.Errorf("parse config %s: %w", path, err)
+	}
+	node := document.Content[0]
+	for _, key := range []string{"profiles", cfg.Receiver.Profile, "policy", "mode"} {
+		if node = mappingValue(node, key); node == nil {
+			return fmt.Errorf("config %s has no profiles.%s.policy.mode to change", path, cfg.Receiver.Profile)
+		}
+	}
+	if node.Kind != yaml.ScalarNode {
+		return fmt.Errorf("config %s: policy.mode is not a plain value", path)
+	}
+	node.SetString(mode)
+	if payload, err = yaml.Marshal(&document); err != nil {
+		return err
+	}
+	return privatefs.AtomicWriteFile(path, payload, 0o600)
+}
+
+func mappingValue(node *yaml.Node, key string) *yaml.Node {
+	if node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for index := 0; index+1 < len(node.Content); index += 2 {
+		if node.Content[index].Value == key {
+			return node.Content[index+1]
+		}
+	}
+	return nil
+}
+
 func DefaultPath() (string, error) {
 	if override := strings.TrimSpace(os.Getenv("TEAM_RELAY_CONFIG")); override != "" {
 		return expandHome(override)

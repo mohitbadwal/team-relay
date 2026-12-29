@@ -19,6 +19,7 @@ type Repository interface {
 	ListInvites(context.Context, auth.Principal) ([]Invite, error)
 	RevokeInvite(context.Context, auth.Principal, string) error
 	Enroll(context.Context, string, EnrollInput) (EnrollResult, error)
+	SetPermissionProfile(context.Context, auth.Principal, string) (Device, error)
 
 	ListMembers(context.Context, auth.Principal) ([]Member, error)
 	RevokeMember(context.Context, auth.Principal, string) (RevocationResult, error)

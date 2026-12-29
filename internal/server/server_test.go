@@ -273,6 +273,24 @@ func TestBearerOnlyAdminInviteEnrollmentAndDeviceRevocation(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("device /me response = %d %+v", response.StatusCode, body)
 	}
+	for _, test := range []struct {
+		token, profile string
+		status         int
+	}{
+		{deviceToken, "guarded_write", http.StatusOK},
+		{deviceToken, "root", http.StatusBadRequest},
+		{adminToken, "read_only", http.StatusForbidden},
+		{"", "read_only", http.StatusUnauthorized},
+	} {
+		response, body = relay.request(http.MethodPut, "/v1/me/permission-profile", test.token, map[string]any{"permission_profile": test.profile})
+		if response.StatusCode != test.status {
+			t.Fatalf("change permission profile to %q = %d %+v, want %d", test.profile, response.StatusCode, body, test.status)
+		}
+	}
+	response, body = relay.request(http.MethodGet, "/v1/me", deviceToken, nil)
+	if response.StatusCode != http.StatusOK || body["principal"].(map[string]any)["permission_mode"] != "guarded_write" {
+		t.Fatalf("permission profile was not changed: %d %+v", response.StatusCode, body)
+	}
 	response, body = relay.request(http.MethodGet, "/v1/admin/devices", adminToken, nil)
 	if response.StatusCode != http.StatusOK || len(body["devices"].([]any)) != 1 {
 		t.Fatalf("device listing response = %d %+v", response.StatusCode, body)
