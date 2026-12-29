@@ -20,5 +20,5 @@ done
 swiftc -O -target "$(uname -m)-apple-macos13.0" \
   -framework AppKit -framework ServiceManagement \
   "$script_dir"/desktop/macos/*.swift -o "$bundle/Contents/MacOS/TeamRelay"
-codesign --force --deep --sign - "$bundle" >/dev/null 2>&1
+sh "$script_dir/scripts/sign-macos-app.sh" "$bundle"
 printf 'Menu-bar app ready: %s\n' "$bundle"
