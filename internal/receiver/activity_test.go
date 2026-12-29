@@ -68,7 +68,12 @@ func TestActivityIsBoundedAndNewestFirst(t *testing.T) {
 	}
 	log := activityLog{path: activityPath(dir)}
 	for i := range maxActivityEntries + 5 {
-		if err := log.update(fmt.Sprint(i), true, func(entry *ActivityEntry) { entry.Answer = strings.Repeat("é", maxActivityAnswer+10) }); err != nil {
+		if err := log.update(fmt.Sprint(i), true, func(entry *ActivityEntry) {
+			entry.finish(protocol.StatusCompleted)
+			if i == maxActivityEntries+4 {
+				entry.Answer = strings.Repeat("é", maxActivityAnswer+10)
+			}
+		}); err != nil {
 			t.Fatal(err)
 		}
 	}

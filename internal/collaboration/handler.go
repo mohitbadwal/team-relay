@@ -42,6 +42,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/agents", h.listAgents)
 	mux.HandleFunc("GET /v1/events", h.events)
 	mux.HandleFunc("GET /v1/inbox", h.inbox)
+	mux.HandleFunc("GET /v1/outbox", h.outbox)
 	mux.HandleFunc("POST /v1/peer-requests", h.createRequest)
 	mux.HandleFunc("GET /v1/peer-requests/{request_id}", h.getRequest)
 	mux.HandleFunc("GET /v1/peer-requests/{request_id}/proposal", h.inspectProposal)
@@ -139,6 +140,7 @@ func (h *Handler) createRequest(w http.ResponseWriter, r *http.Request) {
 			targetAgentID = stored.TargetAgentID
 		}
 		h.hub.Publish(principal.OrganizationID, targetAgentID, event{Type: "peer_request", Payload: requestNotice})
+		h.tellRequester(r, principal, result.RequestID)
 	}
 	// Preserve the original create response contract on an idempotent replay;
 	// the internal created flag controls side effects, not the response shape.
@@ -171,6 +173,30 @@ func (h *Handler) inbox(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"requests": result, "observed_at": time.Now().UTC()})
 }
 
+func (h *Handler) outbox(w http.ResponseWriter, r *http.Request) {
+	principal, ok := h.principal(w, r)
+	if !ok {
+		return
+	}
+	result, err := h.store.Outbox(r.Context(), principal)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, protocol.OutboxResponse{Requests: result, ObservedAt: time.Now().UTC()})
+}
+
+// tellRequester says a request moved, so the requester's receiver reads its
+// outbox now. A lost event is only a delay: the receiver also reads it on a timer.
+func (h *Handler) tellRequester(r *http.Request, principal auth.Principal, requestID string) {
+	request, err := h.store.GetRequest(r.Context(), principal, requestID)
+	if err != nil {
+		h.logger.Warn("requester update skipped", "request_id", requestID, "err", err)
+		return
+	}
+	h.hub.Publish(principal.OrganizationID, request.RequesterAgentID, event{Type: "peer_update", Payload: map[string]string{"request_id": requestID}})
+}
+
 func (h *Handler) decide(w http.ResponseWriter, r *http.Request) {
 	principal, ok := h.principal(w, r)
 	if !ok {
@@ -185,6 +211,7 @@ func (h *Handler) decide(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, err)
 		return
 	}
+	h.tellRequester(r, principal, result.RequestID)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -216,6 +243,7 @@ func (h *Handler) markRunning(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, err)
 		return
 	}
+	h.tellRequester(r, principal, result.RequestID)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -233,6 +261,7 @@ func (h *Handler) submitResult(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, err)
 		return
 	}
+	h.tellRequester(r, principal, result.RequestID)
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -254,6 +283,7 @@ func (h *Handler) cancel(w http.ResponseWriter, r *http.Request) {
 	}
 	if changed {
 		h.hub.Publish(principal.OrganizationID, request.TargetAgentID, event{Type: "peer_cancelled", Payload: map[string]string{"request_id": requestID, "conversation_id": request.ConversationID}})
+		h.tellRequester(r, principal, requestID)
 	}
 	writeJSON(w, http.StatusOK, result)
 }

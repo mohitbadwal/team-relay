@@ -31,6 +31,9 @@ type ApprovalController interface {
 	ApprovalGrants() ([]ApprovalGrant, error)
 	RevokeApprovalGrant(string) error
 	Deny(context.Context, string) error
+	Stop(string) error
+	ReadActivityEntries([]string) error
+	RemoveActivityEntries([]string) error
 }
 
 type controlBusyReporter interface {
@@ -63,6 +66,9 @@ func NewControlServer(address, token string, controller ApprovalController) (*Co
 	mux.HandleFunc("POST /v1/requests/{request_id}/approve", control.authorize(control.approve))
 	mux.HandleFunc("POST /v1/requests/{request_id}/reply", control.authorize(control.reply))
 	mux.HandleFunc("POST /v1/requests/{request_id}/deny", control.authorize(control.deny))
+	mux.HandleFunc("POST /v1/requests/{request_id}/stop", control.authorize(control.stop))
+	mux.HandleFunc("POST /v1/activity/read", control.authorize(control.changeActivity(controller.ReadActivityEntries)))
+	mux.HandleFunc("POST /v1/activity/remove", control.authorize(control.changeActivity(controller.RemoveActivityEntries)))
 	mux.HandleFunc("GET /v1/approval-grants", control.authorize(control.listApprovalGrants))
 	mux.HandleFunc("DELETE /v1/approval-grants/{grant_id}", control.authorize(control.revokeApprovalGrant))
 	control.server = &http.Server{
@@ -114,8 +120,9 @@ func (s *ControlServer) authorize(next http.HandlerFunc) http.HandlerFunc {
 		// A delegated runtime currently shares the daemon user's OS identity in
 		// this preview. Refuse every sensitive control read/mutation while it is
 		// active so merely reading the bearer cannot immediately expose or alter
-		// another teammate request. Health remains available to supervisors.
-		if r.URL.Path != "/health" {
+		// another teammate request. Health remains available to supervisors, and
+		// stopping the active run only ever ends work.
+		if r.Pattern != "GET /health" && r.Pattern != "POST /v1/requests/{request_id}/stop" {
 			if reporter, ok := s.controller.(controlBusyReporter); ok && reporter.ControlBusy() {
 				writeControlError(w, http.StatusLocked, "local approval control is unavailable while a teammate runtime is active")
 				return
@@ -264,6 +271,38 @@ func (s *ControlServer) deny(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeControlJSON(w, http.StatusOK, map[string]string{"request_id": requestID, "status": "rejected"})
+}
+
+func (s *ControlServer) stop(w http.ResponseWriter, r *http.Request) {
+	requestID := strings.TrimSpace(r.PathValue("request_id"))
+	if err := s.controller.Stop(requestID); err != nil {
+		writeControlError(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusAccepted, map[string]string{"request_id": requestID, "status": "stopping"})
+}
+
+func (s *ControlServer) changeActivity(change func([]string) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var input struct {
+			RequestIDs []string `json:"request_ids"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&input); err != nil || len(input.RequestIDs) == 0 {
+			writeControlError(w, http.StatusBadRequest, "request body must contain request_ids")
+			return
+		}
+		if err := ensureControlJSONEnd(decoder); err != nil {
+			writeControlError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err := change(input.RequestIDs); err != nil {
+			writeControlError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		writeControlJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	}
 }
 
 func ValidateControlAddress(address string) error {

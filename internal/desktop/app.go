@@ -100,7 +100,7 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 			return nil, err
 		}
 		return map[string]string{"text": output.String()}, nil
-	case "doctor", "pending", "inspect", "approve", "reply", "deny", "approval-grants", "revoke-approval-grant":
+	case "doctor", "pending", "inspect", "approve", "reply", "deny", "approval-grants", "revoke-approval-grant", "stop-request", "activity-read", "activity-remove":
 		var stdin io.Reader
 		if args[0] == "reply" {
 			var input struct {
@@ -110,6 +110,9 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 				return nil, errors.New("invalid reply form")
 			}
 			stdin = strings.NewReader(input.Answer)
+		}
+		if args[0] == "stop-request" { // "stop" already stops the connection.
+			args = append([]string{"stop"}, args[1:]...)
 		}
 		cliArgs := []string{"--config", a.settings.ConfigPath, "--state-dir", a.settings.StateDir, "--control-address", a.settings.ControlAddress}
 		payload, err := command(ctx, stdin, a.settings.Executable, append(cliArgs, args...)...)
@@ -143,9 +146,9 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 			return nil, err
 		}
 		return relay.CreateRequest(ctx, request)
-	case "cancel-screen-invite":
+	case "cancel-request":
 		if len(args) != 2 {
-			return nil, errors.New("cancel-screen-invite requires a request ID")
+			return nil, errors.New("cancel-request requires a request ID")
 		}
 		relay, err := a.relay()
 		if err != nil {

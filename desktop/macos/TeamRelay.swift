@@ -3,10 +3,11 @@ import AVFoundation
 import ScreenCaptureKit
 import ServiceManagement
 import SwiftUI
+import UserNotifications
 
 // A native, local-only UI. The helper receives structured input over stdin;
 // neither invitations nor approval credentials appear in arguments or URLs.
-final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     var item: NSStatusItem!
     var setupWindow: NSWindow?
     var textWindows: [String: NSWindow] = [:]
@@ -34,6 +35,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var loadingPeople = false
     var afterPeople: [() -> Void] = []
     var ticks = 0
+    var markingRead = false
     var watched: (name: String, viaRelay: Bool)?
     var windowPicker: NSObject?
     var screenViewer: ScreenViewer?
@@ -102,6 +104,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         windowItem.submenu = windowMenu; mainMenu.addItem(windowItem); NSApp.windowsMenu = windowMenu
         NSApp.mainMenu = mainMenu
         buildMainWindow(); rebuildMenu()
+        UNUserNotificationCenter.current().delegate = self
         start(atLogin: atLogin)
         timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in self.refresh() }
     }
@@ -172,7 +175,8 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !FileManager.default.fileExists(atPath: helper) { NSApp.terminate(nil); return }
         guard enrolled && !polling && !setupBusy else { return }
         polling = true; ticks += 1
-        if ticks % 3 == 0, mainWindow?.isVisible == true { loadPeople(); loadActivity() }
+        if ticks % 3 == 0, mainWindow?.isVisible == true { loadPeople() }
+        loadActivity() // Also with the window closed: it announces answers.
         call(["status"]) { result in
             defer { self.model.set(\.loaded, true) }
             guard case .success(let value) = result, let status = value as? [String: Any] else {
@@ -466,8 +470,10 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         session.bezelStyle = .rounded
         session.isHidden = !(info["runtime"] as? String ?? "").hasPrefix("claude")
         let forPerson = notice["requires_person"] as? Bool ?? false
+        let details = label(RequestDetails(notice["context"]).full, size: 12, secondary: true)
+        details.maximumNumberOfLines = 6; details.isHidden = details.stringValue.isEmpty
         let attachments = notice["attachments"] as? [Any] ?? []
-        let body = stack([label(forPerson ? "\(name) sent this to you" : "\(name) is asking your agent", size: 17, weight: .semibold), label(title, weight: .medium), preview,
+        let body = stack([label(forPerson ? "\(name) sent this to you" : "\(name) is asking your agent", size: 17, weight: .semibold), label(title, weight: .medium), preview, details,
             label("\(attachments.count) file(s) · Your local tool rules still apply", size: 11, secondary: true), row([inspect, reply]), scope, session, row([deny, allow])])
         mount(body, in: panel, inset: 18)
         placeBelowIcon(panel)
@@ -492,10 +498,10 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate {
         call(["inspect", notice["request_id"] as? String ?? ""]) { result in
             switch result {
             case .success(let data):
-                let proposal = data as? [String: Any] ?? [:]
+                let proposal = data as? [String: Any] ?? [:], details = RequestDetails(notice["context"]).full
                 let files = (proposal["attachments"] as? [[String: Any]] ?? []).map { $0["name"] as? String ?? "File" }.joined(separator: "\n")
                 let access = (proposal["requested_access"] as? [[String: Any]] ?? []).map { "\($0["workspace_alias"] as? String ?? "Workspace"): \($0["mode"] as? String ?? "local policy")" }.joined(separator: "\n")
-                self.showText("Full request", "From: \(proposal["requester_display_name"] as? String ?? "Teammate")\n\(proposal["title"] as? String ?? "")\n\n\(proposal["prompt"] as? String ?? "")\n\nRequested workspaces\n\(access.isEmpty ? "Your configured default folder and policy" : access)\n\nFiles\n\(files.isEmpty ? "None" : files)\n\nNo file contents are downloaded until you approve.")
+                self.showText("Full request", "From: \(proposal["requester_display_name"] as? String ?? "Teammate")\n\(proposal["title"] as? String ?? "")\n\n\(proposal["prompt"] as? String ?? "")\n\n\(details.isEmpty ? "" : "About this request, as the sender’s app reported it\n" + details + "\n\n")Requested workspaces\n\(access.isEmpty ? "Your configured default folder and policy" : access)\n\nFiles\n\(files.isEmpty ? "None" : files)\n\nNo file contents are downloaded until you approve.")
             case .failure(let error): self.showError(error.localizedDescription)
             }
         }
@@ -636,7 +642,7 @@ extension RelayApp {
         let host = ScreenHost(invite: invite), overlay = PointerOverlay(name: name, color: Person.color(name), displayID: display, windowID: windowID)
         let frame = SharingFrame(on: screen, isWindow: display == nil, windowID: windowID) { [weak self] in self?.stopSharing() }
         var requestID: String?, joined = false, over = false
-        let withdraw = { if let id = requestID, !joined { self.call(["cancel-screen-invite", id]) { _ in } } }
+        let withdraw = { if let id = requestID, !joined { self.call(["cancel-request", id]) { _ in } } }
         host.onReady = { port in
             self.call(["share-screen"], input: ["target_agent_id": target, "invite": invite.text]) { result in
                 switch result {

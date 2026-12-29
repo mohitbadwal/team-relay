@@ -38,6 +38,7 @@ const (
 	conversationTTL    = 30 * 24 * time.Hour
 	maximumAnswerBytes = 128 * 1024
 	maximumErrorBytes  = 4 * 1024
+	maximumOutbox      = 100
 )
 
 type AgentQuery struct {
@@ -293,6 +294,7 @@ func (s *RedisStore) CreateRequest(ctx context.Context, principal auth.Principal
 		RequesterMemberID:    principal.MemberID,
 		RequesterDisplayName: requester.DisplayName,
 		TargetAgentID:        conv.TargetAgentID,
+		TargetDisplayName:    target.DisplayName,
 		Title:                strings.TrimSpace(input.Title),
 		PromptPreview:        preview(input.Prompt, 240),
 		PromptBytes:          int64(len([]byte(input.Prompt))),
@@ -300,6 +302,7 @@ func (s *RedisStore) CreateRequest(ctx context.Context, principal auth.Principal
 		RequestedAccess:      input.RequestedAccess,
 		Attachments:          descriptors,
 		RequiresPerson:       input.RequiresPerson,
+		Context:              input.Context,
 		Status:               protocol.StatusAwaitingApproval,
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -335,6 +338,10 @@ func (s *RedisStore) CreateRequest(ctx context.Context, principal auth.Principal
 				pipe.Set(ctx, idempotencyRedisKey, idempotencyJSON, requestRetention)
 				pipe.SAdd(ctx, inboxKey(principal.OrganizationID, conv.TargetAgentID), requestID)
 				pipe.Expire(ctx, inboxKey(principal.OrganizationID, conv.TargetAgentID), requestRetention)
+				outbox := outboxKey(principal.OrganizationID, principal.AgentID)
+				pipe.ZAdd(ctx, outbox, redis.Z{Score: float64(now.UnixMilli()), Member: requestID})
+				pipe.ZRemRangeByRank(ctx, outbox, 0, -maximumOutbox-1)
+				pipe.Expire(ctx, outbox, requestRetention)
 				if newConversation {
 					pipe.Set(ctx, conversationKey(principal.OrganizationID, conv.ID), convJSON, conversationTTL)
 				}
@@ -438,6 +445,42 @@ func (s *RedisStore) Inbox(ctx context.Context, principal auth.Principal) ([]pro
 	return result, nil
 }
 
+// Outbox lists the newest requests the caller sent. Prompts and answers stay
+// out: GetRequest returns one answer at a time.
+func (s *RedisStore) Outbox(ctx context.Context, principal auth.Principal) ([]protocol.Request, error) {
+	if err := requireDevice(principal); err != nil {
+		return nil, err
+	}
+	key := outboxKey(principal.OrganizationID, principal.AgentID)
+	ids, err := s.rdb.ZRevRange(ctx, key, 0, maximumOutbox-1).Result()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]protocol.Request, 0, len(ids))
+	for _, id := range ids {
+		stored, err := s.readStoredRequest(ctx, principal.OrganizationID, id)
+		if err == nil && stored.Request.Status == protocol.StatusAwaitingApproval && !s.now().UTC().Before(stored.Request.ExpiresAt) {
+			if _, err = s.expireAwaiting(ctx, principal, id); err == nil {
+				stored, err = s.readStoredRequest(ctx, principal.OrganizationID, id)
+			}
+		}
+		if errors.Is(err, ErrNotFound) {
+			_ = s.rdb.ZRem(ctx, key, id).Err()
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if stored.Request.RequesterAgentID != principal.AgentID {
+			continue
+		}
+		request := stored.Request
+		request.Prompt, request.Answer = "", ""
+		result = append(result, request)
+	}
+	return result, nil
+}
+
 var errNotAwaitingExpiry = errors.New("request is not awaiting expiry")
 
 // expireAwaiting rechecks both lifecycle state and deadline inside the Redis
@@ -447,7 +490,7 @@ func (s *RedisStore) expireAwaiting(ctx context.Context, principal auth.Principa
 	expired := false
 	_, err := s.transition(ctx, principal, requestID, func(request *protocol.Request) error {
 		expired = false
-		if request.TargetAgentID != principal.AgentID {
+		if request.TargetAgentID != principal.AgentID && request.RequesterAgentID != principal.AgentID {
 			return ErrForbidden
 		}
 		if request.Status != protocol.StatusAwaitingApproval || s.now().UTC().Before(request.ExpiresAt) {
@@ -920,6 +963,13 @@ func validateCreate(input protocol.CreateRequest) error {
 	if input.ConversationID != "" && !validIdentifier(input.ConversationID, 100) {
 		return ErrInvalid
 	}
+	if details := input.Context; details != nil {
+		for _, value := range []string{details.Project, details.Branch, details.About, details.App} {
+			if value != "" && !validLabel(value, protocol.MaxContextBytes) {
+				return ErrInvalid
+			}
+		}
+	}
 	if len(input.RequestedAccess) > 10 || len(input.Attachments) > protocol.MaxAttachments {
 		return ErrInvalid
 	}
@@ -1044,6 +1094,7 @@ func requireDevice(principal auth.Principal) error {
 }
 
 func requestDigest(input protocol.CreateRequest) (string, error) {
+	input.Context = nil // A retry from another branch is still the same request.
 	payload, err := json.Marshal(input)
 	if err != nil {
 		return "", err
@@ -1065,7 +1116,7 @@ func notice(request protocol.Request) protocol.RequestNotice {
 		Title:                request.Title, PromptPreview: request.PromptPreview, PromptBytes: request.PromptBytes,
 		PromptSHA256: request.PromptSHA256, RequestedAccess: request.RequestedAccess,
 		Attachments: request.Attachments, CreatedAt: request.CreatedAt, ExpiresAt: request.ExpiresAt,
-		RequiresPerson: request.RequiresPerson,
+		RequiresPerson: request.RequiresPerson, Context: request.Context,
 	}
 }
 
@@ -1192,7 +1243,8 @@ func revokedAgentsKey(org string) string { return keyspace.CollaborationRevokedA
 func requestKey(org, request string) string {
 	return prefix + escaped(org) + ":request:" + escaped(request)
 }
-func inboxKey(org, agent string) string { return prefix + escaped(org) + ":inbox:" + escaped(agent) }
+func inboxKey(org, agent string) string  { return prefix + escaped(org) + ":inbox:" + escaped(agent) }
+func outboxKey(org, agent string) string { return prefix + escaped(org) + ":outbox:" + escaped(agent) }
 func conversationKey(org, conv string) string {
 	return prefix + escaped(org) + ":conversation:" + escaped(conv)
 }
