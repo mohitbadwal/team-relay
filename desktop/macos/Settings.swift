@@ -129,7 +129,7 @@ private struct GeneralSettings: View {
             }
             Toggle("When someone asks me", isOn: $asks)
             Toggle("When an answer arrives", isOn: $answers)
-            LabeledContent("Tunes") {
+            LabeledContent("Sounds") {
                 HStack {
                     Button("Play for a request") { model.app.play("request") }
                     Button("Play for a screen") { model.app.play("screen") }

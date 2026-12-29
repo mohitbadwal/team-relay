@@ -102,8 +102,8 @@ Seeing what you asked needs the relay to be updated too. With an older relay
 requests still work, without these details or what you asked.
 
 Click the Team Relay icon in the menu bar to open the window at whatever is
-waiting for you. A new request arrives as a notification with a short tune, and
-an offer to show you a screen rings longer. You can hear both in **Settings**.
+waiting for you. A new request arrives as a notification with a soft tone, and an
+offer to show you a screen with two. You can hear both in **Settings**.
 Clicking the notification opens that request, and nothing is allowed from the
 notification itself. In the window you can:
 
