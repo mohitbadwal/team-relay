@@ -12,6 +12,7 @@ bundle="$prefix/Team Relay.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$script_dir/desktop/macos/Info.plist" "$bundle/Contents/Info.plist"
 cp "$script_dir/desktop/macos/AppIcon.icns" "$bundle/Contents/Resources/AppIcon.icns"
+cp "$script_dir"/desktop/macos/sounds/*.caf "$bundle/Contents/Resources/"
 /usr/libexec/PlistBuddy -c "Add :TeamRelayServiceConfig string $conf" "$bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$bundle/Contents/Info.plist"
 for binary in team-relay team-relay-agent team-relay-mcp; do

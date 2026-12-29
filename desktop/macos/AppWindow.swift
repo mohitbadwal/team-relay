@@ -1146,13 +1146,22 @@ extension RelayApp {
         center.getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized else {
                 // Someone may be waiting, so never stay silent. The menu bar shows the count.
-                DispatchQueue.main.async { NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.informationalRequest) }
+                DispatchQueue.main.async { self.play(kind); NSApp.requestUserAttention(.informationalRequest) }
                 return
             }
             let content = UNMutableNotificationContent()
-            content.title = title; content.body = body; content.sound = .default; content.categoryIdentifier = kind
+            content.title = title; content.body = body; content.categoryIdentifier = kind
+            // macOS plays the tone, so that Focus and the volume of alerts apply.
+            content.sound = self.toneFile(kind) == nil ? .default : UNNotificationSound(named: UNNotificationSoundName("\(kind).caf"))
             center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
         }
+    }
+    // One tone for a request, two for a screen, where someone waits.
+    private func toneFile(_ kind: String) -> URL? { Bundle.main.url(forResource: kind, withExtension: "caf") }
+    func play(_ kind: String) {
+        tone?.stop()
+        tone = toneFile(kind).flatMap { NSSound(contentsOf: $0, byReference: true) } ?? NSSound(named: "Glass")
+        tone?.play()
     }
     func setUpNotifications() {
         guard Bundle.main.bundleIdentifier != nil else { return }
@@ -1196,6 +1205,7 @@ extension RelayApp {
     func decide(_ id: String, _ action: [String], input: [String: Any]? = nil) {
         guard let item = model.incoming.first(where: { $0.id == id }), let index = pending.firstIndex(where: { $0["request_id"] as? String == id }) else { return }
         let notice = pending.remove(at: index)
+        tone?.stop()
         model.decided[id] = item; rebuildMenu()
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id]) }
         call(action, input: input) { result in
