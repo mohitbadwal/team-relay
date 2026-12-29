@@ -7,12 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mohitbadwal/team-relay/internal/privatefs"
 	"github.com/mohitbadwal/team-relay/internal/protocol"
 )
 
@@ -158,7 +160,7 @@ func TestRequesterSaysNothingWasSentAndSurvivesACrash(t *testing.T) {
 	}
 	// A receiver that was killed leaves its socket file behind.
 	path := requester.requesterSocket(stateDir)
-	if err := os.MkdirAll(stateDir+"/run", 0o700); err != nil {
+	if err := privatefs.EnsureDirectory(filepath.Dir(path)); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -170,7 +172,13 @@ func TestRequesterSaysNothingWasSentAndSurvivesACrash(t *testing.T) {
 	receiver, _ := New(relay.URL, "device-token", nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- receiver.ServeRequester(ctx, stateDir, func() bool { return false }) }()
+	go func() {
+		err := receiver.ServeRequester(ctx, stateDir, func() bool { return false })
+		if err != nil {
+			t.Errorf("requester socket: %v", err)
+		}
+		done <- err
+	}()
 	defer func() { cancel(); <-done }()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if info, err := os.Stat(path); err == nil && !info.Mode().IsRegular() {
