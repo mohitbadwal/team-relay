@@ -22,5 +22,5 @@ var shipped string
 // installed it. Anything else was edited by its owner.
 func Shipped(role string, content []byte) bool {
 	sum := sha256.Sum256(bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n")))
-	return strings.Contains(shipped, hex.EncodeToString(sum[:])+" "+role+"\n")
+	return strings.Contains(shipped, hex.EncodeToString(sum[:])+" "+role)
 }
