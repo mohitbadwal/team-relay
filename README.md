@@ -373,7 +373,8 @@ hours or 8 GiB.
 
 There is one viewer per share and no audio. macOS asks once for Screen Recording
 on the sharing Mac and Local Network on both. The installer signs the app with a
-certificate it makes once and keeps on your Mac, so an update does not ask again.
+certificate it makes once and keeps on your Mac, so that Screen Recording stays
+allowed after an update.
 
 ## Receiver permission profiles
 
