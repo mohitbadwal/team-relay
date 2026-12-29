@@ -61,9 +61,10 @@ services:
     restart: unless-stopped
     # Gets the certificate, renews it, and sends plain HTTP on to HTTPS.
     command: ["caddy", "reverse-proxy", "--from", "${TEAM_RELAY_DOMAIN:-localhost}", "--to", "relay:8080"]
+    # Set these to use one address only, such as 203.0.113.5:443.
     ports:
-      - "80:80"
-      - "443:443"
+      - "${TEAM_RELAY_HTTP_PUBLISH:-80}:80"
+      - "${TEAM_RELAY_HTTPS_PUBLISH:-443}:443"
     volumes:
       - https-certificates:/data
     depends_on:

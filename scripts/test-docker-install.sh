@@ -28,10 +28,13 @@ unset TEAM_RELAY_STATE_IMAGE TEAM_RELAY_STATE_COMMAND TEAM_RELAY_UID TEAM_RELAY_
 COMPOSE_PROJECT_NAME=$project
 TEAM_RELAY_IMAGE=$image
 TEAM_RELAY_PORT=0
+# Some GitHub runners use 127.0.0.2:443 themselves.
+TEAM_RELAY_HTTP_PUBLISH=127.0.0.1:80
+TEAM_RELAY_HTTPS_PUBLISH=127.0.0.1:443
 TEAM_RELAY_INSTALL_ORGANIZATION='Installer Regression Team'
 TEAM_RELAY_INSTALL_ADMIN_NAME='Installer Regression Admin'
 TEAM_RELAY_INSTALL_ADMIN_EMAIL='admin@example.invalid'
-export COMPOSE_PROJECT_NAME TEAM_RELAY_IMAGE TEAM_RELAY_PORT
+export COMPOSE_PROJECT_NAME TEAM_RELAY_IMAGE TEAM_RELAY_PORT TEAM_RELAY_HTTP_PUBLISH TEAM_RELAY_HTTPS_PUBLISH
 export TEAM_RELAY_INSTALL_ORGANIZATION TEAM_RELAY_INSTALL_ADMIN_NAME TEAM_RELAY_INSTALL_ADMIN_EMAIL
 
 fail() {
@@ -248,7 +251,7 @@ printf 'Turning on HTTPS, and off again.\n'
 )
 if ! compose up -d --no-deps https; then
   { sudo -n ss -tanp || ss -tan; } 2>/dev/null | grep -E ':(80|443) ' >&2 || true
-  fail "Caddy did not start; ports 80 and 443 must be free (sockets that use them are listed above)"
+  fail "Caddy did not start; ports 80 and 443 of 127.0.0.1 must be free (sockets that use them are listed above)"
 fi
 attempt=0
 until compose exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$test_dir/https-root.crt" 2>/dev/null; do
