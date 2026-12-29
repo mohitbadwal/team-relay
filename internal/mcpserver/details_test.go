@@ -29,7 +29,7 @@ func TestRemoteProjectDropsCredentialsAndLocalPaths(t *testing.T) {
 
 func TestProjectDetailsAreEmptyOutsideARepository(t *testing.T) {
 	folder := t.TempDir()
-	if project, branch := projectDetails(context.Background(), folder); project != "" || branch != "" {
+	if project, branch := ProjectDetails(context.Background(), folder); project != "" || branch != "" {
 		t.Fatalf("an ordinary folder gave %q, %q", project, branch)
 	}
 	for _, args := range [][]string{{"init", "-q", "-b", "fix/login"}, {"remote", "add", "origin", "/Users/someone/private"}} {
@@ -37,7 +37,7 @@ func TestProjectDetailsAreEmptyOutsideARepository(t *testing.T) {
 			t.Skipf("git: %s", output)
 		}
 	}
-	project, branch := projectDetails(context.Background(), folder)
+	project, branch := ProjectDetails(context.Background(), folder)
 	if project != filepath.Base(folder) || branch != "fix/login" {
 		t.Fatalf("got %q, %q", project, branch)
 	}

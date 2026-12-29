@@ -163,6 +163,14 @@ teammate's computer.
   The run uses a copy, but an untrusted prompt can draw on everything in it. The
   copy stays with that conversation, so a standing grant that matches later
   turns also exposes it.
+- A recipient may also answer one conversation from another folder or agent. Only
+  the local control interface accepts these, a request cannot name them, and the
+  receiver's configured policy still applies. Any existing folder the recipient's
+  account can read is accepted, so this widens what an approved run can see. Such
+  a conversation asks each time: standing grants neither match nor can be made
+  there. The Mac app preselects a project from the repository a request claims to
+  be about. That claim is untrusted, so the app shows the folder before approval.
+  If the folder disappears, the run fails without naming it to the requester.
 - Before contacting the relay, every approval—interactive or matched from a
   standing grant—durably records a recipient-generated 256-bit decision
   identity and a separate 256-bit execution claim. The relay still receives

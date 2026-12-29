@@ -15,7 +15,7 @@ struct AgentInfo: Equatable {
         func text(_ key: String) -> String { info[key] as? String ?? "" }
         server = text("server"); runtime = text("runtime"); folder = text("work_dir"); permission = text("permission"); model = text("model")
     }
-    var name: String { ["claude-code": "Claude Code", "codex": "Codex"][runtime] ?? "Your agent" }
+    var name: String { agentName(runtime) }
 }
 struct Grant: Identifiable, Equatable {
     let id: String, title: String, detail: String
@@ -60,7 +60,7 @@ struct JoinView: View {
             Section("Your agent") {
                 Picker("Agent", selection: $form.runtime) {
                     if form.runtime.isEmpty { Text("None found").tag("") }
-                    ForEach(model.runtimes, id: \.self) { Text($0 == "codex" ? "Codex" : "Claude Code").tag($0) }
+                    ForEach(model.runtimes, id: \.self) { Text(agentName($0)).tag($0) }
                 }
                 if model.runtimes.isEmpty { Text("Install Claude Code or Codex and sign in, then reopen Team Relay.").foregroundStyle(.secondary) }
                 LabeledContent("Folder teammates can ask about") {
@@ -261,6 +261,7 @@ private struct ServerForm: View {
 
 let notificationSettings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "")")!
 let recordingSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
+func agentName(_ runtime: String) -> String { ["claude-code": "Claude Code", "codex": "Codex"][runtime] ?? "Your agent" }
 func shortPath(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
 
 // MARK: Behaviour

@@ -15,6 +15,10 @@ type Controller struct {
 	adapter relayruntime.Adapter
 	store   SessionStore
 	sem     chan struct{}
+	// The usual folder, and how to answer from another place. Without build,
+	// everything is answered from the usual one.
+	workDir string
+	build   func(Place) (relayruntime.Adapter, error)
 	// Whether the last probe found that one run can be made read-only.
 	readOnlyRuns atomic.Bool
 
@@ -86,32 +90,6 @@ func (c *Controller) ResumesConversation(conversationID string) (bool, error) {
 	return session != nil, err
 }
 
-// AttachSession makes the next run in a conversation continue a copy of one of
-// the recipient's own sessions. The returned undo restores the prior affinity.
-func (c *Controller) AttachSession(conversationID, sessionID string) (undo func() error, err error) {
-	attacher, ok := c.adapter.(relayruntime.SessionAttacher)
-	if !ok {
-		return nil, fmt.Errorf("runtime %q cannot continue an existing session", c.adapter.ID())
-	}
-	session, err := attacher.AttachSession(sessionID)
-	if err != nil {
-		return nil, err
-	}
-	previous, err := c.store.Get(conversationID)
-	if err != nil {
-		return nil, err
-	}
-	if err := c.store.Put(conversationID, session); err != nil {
-		return nil, fmt.Errorf("persist attached session: %w", err)
-	}
-	return func() error {
-		if previous == nil {
-			return c.store.Delete(conversationID)
-		}
-		return c.store.Put(conversationID, *previous)
-	}, nil
-}
-
 func (c *Controller) Execute(ctx context.Context, request relayruntime.RunRequest, sink relayruntime.EventSink) (relayruntime.RunResult, error) {
 	if err := relayruntime.ValidateRunRequest(request); err != nil {
 		return relayruntime.RunResult{}, err
@@ -136,7 +114,11 @@ func (c *Controller) Execute(ctx context.Context, request relayruntime.RunReques
 		return relayruntime.RunResult{}, fmt.Errorf("load local session affinity: %w", err)
 	}
 	request.Session = stored
-	result, err := c.adapter.Run(ctx, request, sink)
+	adapter, err := c.adapterFor(request.ConversationID)
+	if err != nil {
+		return relayruntime.RunResult{}, err
+	}
+	result, err := adapter.Run(ctx, request, sink)
 	if err != nil {
 		return relayruntime.RunResult{}, err
 	}
@@ -148,8 +130,8 @@ func (c *Controller) Execute(ctx context.Context, request relayruntime.RunReques
 		}
 		return result, nil
 	}
-	if result.Session.RuntimeID != c.adapter.ID() {
-		return relayruntime.RunResult{}, fmt.Errorf("runtime returned session for %q, expected %q", result.Session.RuntimeID, c.adapter.ID())
+	if result.Session.RuntimeID != adapter.ID() {
+		return relayruntime.RunResult{}, fmt.Errorf("runtime returned session for %q, expected %q", result.Session.RuntimeID, adapter.ID())
 	}
 	if err := c.store.Put(request.ConversationID, *result.Session); err != nil {
 		return relayruntime.RunResult{}, fmt.Errorf("persist local session affinity: %w", err)

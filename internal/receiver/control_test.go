@@ -26,6 +26,7 @@ type fakeApprovalController struct {
 	revoked   string
 	denied    string
 	session   string
+	place     Place
 	reply     string
 	stopped   string
 	read      []string
@@ -48,10 +49,11 @@ func (f *fakeApprovalController) Approve(_ context.Context, requestID string, le
 	f.level = level
 	return ApprovalResult{RequestID: requestID, Status: protocol.StatusAccepted, Level: level}, nil
 }
-func (f *fakeApprovalController) ApproveWithSession(ctx context.Context, requestID string, level ApprovalLevel, sessionID string) (ApprovalResult, error) {
-	f.session = sessionID
+func (f *fakeApprovalController) ApproveWith(ctx context.Context, requestID string, level ApprovalLevel, choice Choice) (ApprovalResult, error) {
+	f.session, f.place = choice.SessionID, choice.Place
 	return f.Approve(ctx, requestID, level)
 }
+func (f *fakeApprovalController) Continues(string) *Place { return nil }
 func (f *fakeApprovalController) Stop(requestID string) error {
 	f.stopped = requestID
 	return nil
@@ -96,7 +98,7 @@ func TestControlServerExposesScopedApprovalsAndGrantRevocation(t *testing.T) {
 	}
 
 	for path, body := range map[string]string{
-		"approve": `{"level":"ask_always","session_id":"session_1"}`,
+		"approve": `{"level":"ask_always","session_id":"session_1","runtime":"codex","work_dir":"/work"}`,
 		"reply":   `{"answer":"approved"}`,
 	} {
 		request = httptest.NewRequest(http.MethodPost, "/v1/requests/req_1/"+path, bytes.NewBufferString(body))
@@ -107,7 +109,7 @@ func TestControlServerExposesScopedApprovalsAndGrantRevocation(t *testing.T) {
 			t.Fatalf("%s response = %d %s", path, response.Code, response.Body.String())
 		}
 	}
-	if controller.session != "session_1" || controller.reply != "approved" {
+	if controller.session != "session_1" || controller.place != (Place{"codex", "/work"}) || controller.reply != "approved" {
 		t.Fatalf("session = %q, reply = %q", controller.session, controller.reply)
 	}
 
@@ -127,12 +129,14 @@ func TestControlServerExposesScopedApprovalsAndGrantRevocation(t *testing.T) {
 		t.Fatalf("revoke response = %d %s, revoked=%q", response.Code, response.Body.String(), controller.revoked)
 	}
 
-	request = httptest.NewRequest(http.MethodPost, "/v1/requests/req_1/approve", bytes.NewBufferString(`{"level":"forever"}`))
-	request.Header.Set("Authorization", "Bearer local-secret")
-	response = httptest.NewRecorder()
-	control.server.Handler.ServeHTTP(response, request)
-	if response.Code != http.StatusBadRequest {
-		t.Fatalf("invalid level response = %d %s", response.Code, response.Body.String())
+	for _, body := range []string{`{"level":"forever"}`, `{"level":"ask_always","work_dir":"/work"}`} {
+		request = httptest.NewRequest(http.MethodPost, "/v1/requests/req_1/approve", bytes.NewBufferString(body))
+		request.Header.Set("Authorization", "Bearer local-secret")
+		response = httptest.NewRecorder()
+		control.server.Handler.ServeHTTP(response, request)
+		if response.Code != http.StatusBadRequest {
+			t.Fatalf("invalid approval %s = %d %s", body, response.Code, response.Body.String())
+		}
 	}
 }
 

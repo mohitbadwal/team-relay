@@ -137,6 +137,8 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 			return nil, err
 		}
 		return map[string]any{"entries": entries}, nil
+	case "chats":
+		return a.chats(ctx)
 	case "teammates":
 		relay, err := a.relay()
 		if err != nil {

@@ -91,4 +91,13 @@ func TestControlRequestTargetsReplyAndSession(t *testing.T) {
 	if err != nil || string(body) != `{"level":"ask_always","session_id":"session_1"}` {
 		t.Fatalf("approve with session = %s err=%v", body, err)
 	}
+	folder := t.TempDir()
+	_, _, body, err = controlRequestTarget(options{command: "approve", commandArgs: []string{"req_1", "ask_always", "new", "codex", folder}})
+	var chosen map[string]string
+	if err != nil || json.Unmarshal(body, &chosen) != nil || chosen["session_id"] != "new" || chosen["runtime"] != "codex" || chosen["work_dir"] != folder {
+		t.Fatalf("approve elsewhere = %s err=%v", body, err)
+	}
+	if _, _, _, err = controlRequestTarget(options{command: "approve", commandArgs: []string{"req_1", "ask_always", "new", "codex"}}); err == nil {
+		t.Fatal("a runtime without a folder was accepted")
+	}
 }

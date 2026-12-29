@@ -26,26 +26,14 @@ import (
 const mcpName = "team-relay"
 
 func runtimePath(id string) (string, error) {
-	name := "claude"
-	if id == "codex" {
-		name = "codex"
-	} else if id != "claude-code" {
+	if id != "claude-code" && id != "codex" {
 		return "", errors.New("automatic integration supports Claude Code and Codex; external adapters use the headless setup")
 	}
-	if path, err := exec.LookPath(name); err == nil {
-		return filepath.Abs(path)
+	path, err := relayruntime.FindExecutable(id)
+	if err != nil {
+		return "", fmt.Errorf("%w. Install and sign into that agent first, then reopen Team Relay", err)
 	}
-	home, _ := os.UserHomeDir()
-	candidates := []string{filepath.Join(home, ".local", "bin", name), "/opt/homebrew/bin/" + name, "/usr/local/bin/" + name}
-	if id == "codex" && runtime.GOOS == "darwin" {
-		candidates = append(candidates, "/Applications/ChatGPT.app/Contents/Resources/codex", "/Applications/Codex.app/Contents/Resources/codex")
-	}
-	for _, path := range candidates {
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode()&0111 != 0 {
-			return path, nil
-		}
-	}
-	return "", fmt.Errorf("%s is not installed or not on PATH. Install and sign into that agent first, then reopen Team Relay", name)
+	return path, nil
 }
 
 type mcpRegistration struct {
