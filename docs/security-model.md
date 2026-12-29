@@ -283,6 +283,11 @@ relay both people trust. There is no code for the two people to compare yet.
 - Local approval currently uses the CLI/control endpoint. There is no packaged
   tray, system-notification approval UI, native service installer, auto-updater,
   signed binary release, or release SBOM yet.
+- The macOS installer signs the app with a certificate it creates on that Mac,
+  so that Screen Recording stays allowed across updates. It proves nothing to
+  others. Its key is in its own keychain, which any program running as the same
+  user can open: such a program could sign itself as Team Relay and use a
+  permission given to it.
 - A request whose durable `runtime_started` boundary was reached before a crash
   is not automatically reclaimed or rerun. Manual resolution is required; this
   avoids duplicate tool effects but can strand a request in `running`. The same

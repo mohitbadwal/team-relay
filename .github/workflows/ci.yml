@@ -38,6 +38,9 @@ jobs:
       - name: Compile native menu-bar app
         if: runner.os == 'macOS'
         run: swiftc -typecheck -target "$(uname -m)-apple-macos13.0" desktop/macos/*.swift
+      - name: Check that an update keeps the app's signature
+        if: runner.os == 'macOS'
+        run: sh scripts/test-macos-signing.sh
       - name: Compile screen-share self-check
         if: runner.os == 'macOS'
         run: swiftc -typecheck desktop/macos/ScreenShare.swift desktop/macos/selfcheck/main.swift
