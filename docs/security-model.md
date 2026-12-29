@@ -279,7 +279,8 @@ relay both people trust. There is no code for the two people to compare yet.
   worktree. That is an instruction to the agent, not a filesystem boundary.
   Separate child-process identity/filesystem isolation is required before public
   release.
-- The relay has no built-in per-device, per-IP, storage-byte, or SSE-connection
+- Behind HTTPS from `./install-docker --domain`, the relay limits failed sign-ins
+  per address. It has no other per-device, per-IP, storage-byte, or SSE-connection
   rate limits. Reverse-proxy limits are required for controlled network testing;
   application-level quotas remain a public-release blocker.
 - One relay replica because live event fan-out is process-local.

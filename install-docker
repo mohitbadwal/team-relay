@@ -15,10 +15,11 @@ profile_dir="$secrets_dir/.bootstrap-profile"
 dry_run=0
 bootstrap_mode=auto
 requested_bind=
+requested_domain=
 
 usage() {
   cat <<'EOF'
-Usage: ./install-docker [--bind ADDRESS] [--no-bootstrap] [--dry-run]
+Usage: ./install-docker [--domain NAME] [--bind ADDRESS] [--no-bootstrap] [--dry-run]
 
 Build and start the shared Team Relay server and bundled Valkey service with
 Docker Compose. On first use, an interactive terminal can also bootstrap the
@@ -30,13 +31,18 @@ Editable settings are saved in team-relay.conf; .env retains Docker image/UID
 overrides and credentials remain in separate private files.
 
 Options:
+  --domain NAME   Serve https://NAME, such as relay.example.com, with a
+                  certificate that renews itself. The name must lead to this
+                  machine, with ports 80 and 443 open. The relay's own port is
+                  then local only. Saved as TEAM_RELAY_DOMAIN
   --bind ADDRESS  Persist 127.0.0.1 (local only, default) or 0.0.0.0 (all IPv4
                   interfaces) as TEAM_RELAY_BIND_ADDRESS in team-relay.conf
   --no-bootstrap  Start the stack but do not bootstrap an administrator
   --dry-run       Show the installation plan without changing files or Docker
   -h, --help      Show this help
 
-To allow network access: ./install-docker --bind 0.0.0.0
+For a server on the internet: ./install-docker --domain relay.example.com
+For a trusted LAN test without encryption: ./install-docker --bind 0.0.0.0
 The choice survives reruns. Private-IP HTTP is allowed for trusted LAN tests
 but is unencrypted. Use TLS for normal shared deployments and restrict access
 with a firewall; 0.0.0.0 is a listen address, not a teammate URL.
@@ -67,8 +73,18 @@ validate_bind() {
   esac
 }
 
+# shellcheck source=scripts/relay-config.sh
+. "$script_dir/scripts/relay-config.sh"
+
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --domain)
+      [ "$#" -ge 2 ] || fail "--domain requires a name"
+      relay_domain_valid "$2" || \
+        fail "--domain must be a name such as relay.example.com, in small letters and without https://"
+      requested_domain=$2
+      shift 2
+      ;;
     --bind)
       [ "$#" -ge 2 ] || fail "--bind requires an address"
       validate_bind "$2"
@@ -93,6 +109,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if [ -n "$requested_domain" ]; then
+  [ "$requested_bind" != 0.0.0.0 ] || \
+    fail "--domain keeps the relay's own port local; leave out --bind 0.0.0.0"
+  requested_bind=127.0.0.1
+fi
+
 [ -f "$script_dir/compose.yaml" ] || \
   fail "run this entrypoint from a Team Relay checkout"
 [ -f "$script_dir/Dockerfile" ] || \
@@ -107,6 +129,9 @@ Would perform these actions in $script_dir:
   4. Build the relay/admin image and start the relay plus bundled Valkey.
   5. Verify container health and the published host readiness endpoint.
 EOF
+  if [ -n "$requested_domain" ]; then
+    printf '     Persist domain %s in team-relay.conf and start Caddy on ports 80 and 443.\n' "$requested_domain"
+  fi
   if [ -n "$requested_bind" ]; then
     printf '     Persist host bind address %s in team-relay.conf.\n' "$requested_bind"
   fi
@@ -166,8 +191,6 @@ append_private_env() {
   printf '\n%s=%s\n' "$key" "$value" >> "$env_file"
 }
 
-# shellcheck source=scripts/relay-config.sh
-. "$script_dir/scripts/relay-config.sh"
 relay_config_init docker
 [ "$(relay_config_get TEAM_RELAY_SERVER_MODE docker)" = docker ] || \
   fail "team-relay.conf selects a native server; change TEAM_RELAY_SERVER_MODE to docker before using this installer"
@@ -177,6 +200,10 @@ configured_gid=$(env_value TEAM_RELAY_GID || true)
 saved_bind=$(relay_config_get TEAM_RELAY_BIND_ADDRESS 127.0.0.1)
 configured_bind=${requested_bind:-${TEAM_RELAY_BIND_ADDRESS:-${saved_bind:-127.0.0.1}}}
 validate_bind "$configured_bind"
+configured_domain=${requested_domain:-$(relay_config_get TEAM_RELAY_DOMAIN)}
+if [ -n "$configured_domain" ] && [ "$configured_bind" != 127.0.0.1 ]; then
+  fail "TEAM_RELAY_DOMAIN is set, so the relay's own port stays on 127.0.0.1; empty it in team-relay.conf first to use $configured_bind"
+fi
 saved_port=$(relay_config_get TEAM_RELAY_PORT 8080)
 configured_port=${TEAM_RELAY_PORT:-$saved_port}
 case "$configured_port" in
@@ -224,6 +251,9 @@ if [ "$configured_bind" != "$saved_bind" ]; then
 fi
 if [ "$configured_port" != "$saved_port" ]; then
   relay_config_set TEAM_RELAY_PORT "$configured_port"
+fi
+if [ "$configured_domain" != "$(relay_config_get TEAM_RELAY_DOMAIN)" ]; then
+  relay_config_set TEAM_RELAY_DOMAIN "$configured_domain"
 fi
 chmod 0600 "$env_file" || fail "could not restrict permissions on .env"
 
@@ -362,8 +392,12 @@ until curl --disable --noproxy '*' --fail --silent --show-error \
 done
 printf ' ready.\n'
 
+relay_https_up
+relay_https_ready
+
 show_relay_access() {
   printf '\nTeam Relay is running at http://%s\n' "$relay_local_address"
+  [ -z "$TEAM_RELAY_DOMAIN" ] || printf 'Teammates use https://%s\n' "$TEAM_RELAY_DOMAIN"
   if [ "$configured_bind" = 0.0.0.0 ]; then
     printf 'Listening on all IPv4 interfaces (0.0.0.0:%s).\n' "$relay_port"
     printf 'Teammates must use this host\047s reachable IP or HTTPS hostname, not 0.0.0.0.\n'

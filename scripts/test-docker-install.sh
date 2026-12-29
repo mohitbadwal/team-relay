@@ -24,14 +24,17 @@ mkdir "$work_dir"
 
 # A caller may already have Compose overrides for their own deployment.
 unset COMPOSE_FILE COMPOSE_ENV_FILES COMPOSE_PROFILES COMPOSE_DISABLE_ENV_FILE
-unset TEAM_RELAY_STATE_IMAGE TEAM_RELAY_STATE_COMMAND TEAM_RELAY_UID TEAM_RELAY_GID TEAM_RELAY_BIND_ADDRESS
+unset TEAM_RELAY_STATE_IMAGE TEAM_RELAY_STATE_COMMAND TEAM_RELAY_UID TEAM_RELAY_GID TEAM_RELAY_BIND_ADDRESS TEAM_RELAY_DOMAIN TEAM_RELAY_BEHIND_PROXY
 COMPOSE_PROJECT_NAME=$project
 TEAM_RELAY_IMAGE=$image
 TEAM_RELAY_PORT=0
+# Some GitHub runners use 127.0.0.2:443 themselves.
+TEAM_RELAY_HTTP_PUBLISH=127.0.0.1:80
+TEAM_RELAY_HTTPS_PUBLISH=127.0.0.1:443
 TEAM_RELAY_INSTALL_ORGANIZATION='Installer Regression Team'
 TEAM_RELAY_INSTALL_ADMIN_NAME='Installer Regression Admin'
 TEAM_RELAY_INSTALL_ADMIN_EMAIL='admin@example.invalid'
-export COMPOSE_PROJECT_NAME TEAM_RELAY_IMAGE TEAM_RELAY_PORT
+export COMPOSE_PROJECT_NAME TEAM_RELAY_IMAGE TEAM_RELAY_PORT TEAM_RELAY_HTTP_PUBLISH TEAM_RELAY_HTTPS_PUBLISH
 export TEAM_RELAY_INSTALL_ORGANIZATION TEAM_RELAY_INSTALL_ADMIN_NAME TEAM_RELAY_INSTALL_ADMIN_EMAIL
 
 fail() {
@@ -62,7 +65,7 @@ cleanup() {
   result=$1
   trap - 0 INT TERM
   if [ -f "$work_dir/compose.yaml" ]; then
-    if ! compose down --volumes >/dev/null 2>&1; then
+    if ! compose --profile https down --volumes >/dev/null 2>&1; then
       printf 'Cleanup could not remove isolated Compose project %s.\n' "$project" >&2
       result=1
     fi
@@ -236,4 +239,48 @@ printf 'Applying an edited .conf through the operator restart command.\n'
 ./team-relay server restart
 assert_rerun_state 0.0.0.0
 ./team-relay config > "$test_dir/config-location"
-printf 'Docker installation passed: host readiness, editable config, lifecycle commands, private credentials, network boundaries, and persistent state.\n'
+
+# Caddy signs *.localhost itself, so this needs no DNS name or public address.
+printf 'Turning on HTTPS, and off again.\n'
+(
+  # shellcheck source=scripts/relay-config.sh
+  . ./scripts/relay-config.sh
+  relay_conf_file="$work_dir/team-relay.conf"
+  relay_config_set TEAM_RELAY_BIND_ADDRESS 127.0.0.1
+  relay_config_set TEAM_RELAY_DOMAIN relay.localhost
+)
+if ! compose up -d --no-deps https; then
+  { sudo -n ss -tanp || ss -tan; } 2>/dev/null | grep -E ':(80|443) ' >&2 || true
+  fail "Caddy did not start; ports 80 and 443 of 127.0.0.1 must be free (sockets that use them are listed above)"
+fi
+attempt=0
+until compose exec -T https cat /data/caddy/pki/authorities/local/root.crt > "$test_dir/https-root.crt" 2>/dev/null; do
+  attempt=$((attempt + 1))
+  [ "$attempt" -lt 30 ] || fail "Caddy did not create its certificate"
+  sleep 1
+done
+CURL_CA_BUNDLE="$test_dir/https-root.crt"
+export CURL_CA_BUNDLE
+./install-docker --domain relay.localhost </dev/null > "$test_dir/https-install"
+grep -F 'Waiting for HTTPS at relay.localhost' "$test_dir/https-install" | grep -F ' ready.' >/dev/null || fail "HTTPS did not answer"
+assert_rerun_state 127.0.0.1
+https_code() {
+  curl --disable --noproxy '*' --silent --output /dev/null --max-time 5 --write-out '%{http_code}' "$@"
+}
+[ "$(https_code http://relay.localhost/health/ready)" = 308 ] || fail "plain HTTP was not sent on to HTTPS"
+attempt=0
+while [ "$attempt" -lt 60 ]; do
+  attempt=$((attempt + 1))
+  https_code --header "X-Forwarded-For: 203.0.113.$attempt" https://relay.localhost/v1/agents > /dev/null
+done
+[ "$(https_code https://relay.localhost/v1/agents)" = 429 ] || fail "failed sign-ins were not limited"
+(
+  # shellcheck source=scripts/relay-config.sh
+  . ./scripts/relay-config.sh
+  relay_conf_file="$work_dir/team-relay.conf"
+  relay_config_set TEAM_RELAY_DOMAIN ''
+)
+./team-relay server restart
+[ -z "$(compose --profile https ps --status running -q https)" ] || fail "HTTPS still runs without a domain"
+assert_rerun_state 127.0.0.1
+printf 'Docker installation passed: host readiness, HTTPS, editable config, lifecycle commands, private credentials, network boundaries, and persistent state.\n'

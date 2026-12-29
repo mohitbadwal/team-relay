@@ -225,7 +225,9 @@ case "$verb" in
     case "$*" in
       "config --format yaml") printf "name: %s\n" "$MOCK_PROJECT_NAME" ;;
       "port relay 8080") printf "%s\n" "$MOCK_PUBLISHED_ADDRESS" ;;
-      "up -d state relay"|"up -d state"|"up -d --no-deps --force-recreate relay"|"stop relay state"|"ps --all"|"logs --tail 100 relay"|"logs --tail 100 --follow relay") : ;;
+      "up -d state relay"|"up -d state"|"up -d --no-deps --force-recreate relay"|"ps --all"|"logs --tail 100 relay"|"logs --tail 100 --follow relay") : ;;
+      "up -d --no-deps https"|"--profile https stop https"|"--profile https stop https relay state"|"logs --tail 100 relay https") : ;;
+      "--profile https ps -q https") printf "%s" "$MOCK_HTTPS_CONTAINER" ;;
       *) printf "Unrecognized mocked Compose command: %s\n" "$*" >&2; exit 96 ;;
     esac
     ;;
@@ -259,6 +261,8 @@ MOCK_PROJECT_NAME='operator-fixture'
 MOCK_CONTAINER_IDS=''
 MOCK_WORKING_DIR=$fixture
 MOCK_INSPECT_FAIL=0
+MOCK_HTTPS_CONTAINER=''
+export MOCK_HTTPS_CONTAINER
 PATH="$test_dir/mock-bin:$PATH"
 export MOCK_DOCKER_LOG MOCK_CURL_LOG MOCK_PUBLISHED_ADDRESS PATH
 export MOCK_CHECKOUT_DIR MOCK_PROJECT_NAME MOCK_CONTAINER_IDS MOCK_WORKING_DIR MOCK_INSPECT_FAIL
@@ -282,7 +286,7 @@ assert_contains "$MOCK_DOCKER_LOG" '<up> <-d> <state>' 'restart did not ensure s
 assert_contains "$MOCK_DOCKER_LOG" '<up> <-d> <--no-deps> <--force-recreate> <relay>' 'restart did not apply edited Compose settings'
 : > "$MOCK_DOCKER_LOG"
 sh "$operator" server stop
-assert_contains "$MOCK_DOCKER_LOG" '<stop> <relay> <state>' 'stop did not preserve containers and volumes'
+assert_contains "$MOCK_DOCKER_LOG" '<stop> <https> <relay> <state>' 'stop did not preserve containers and volumes'
 if grep -E '<down>|<--volumes>|<rm>' "$MOCK_DOCKER_LOG" >/dev/null; then
   fail 'stop attempted to delete Docker resources'
 fi
@@ -308,6 +312,37 @@ for recovery_action in stop status logs; do
 done
 run_helper relay_config_set TEAM_RELAY_PORT 9001
 run_helper relay_config_set TEAM_RELAY_BIND_ADDRESS 0.0.0.0
+
+# HTTPS runs only while a domain is set, and never beside an open plain port.
+: > "$MOCK_DOCKER_LOG"
+sh "$operator" server start
+if grep -E '<up>.*<https>|<stop>' "$MOCK_DOCKER_LOG" >/dev/null; then
+  fail 'start touched HTTPS without a domain'
+fi
+for domain in https://relay.example.com Relay.example.com relay 10.0.0.1 relay.example.com:443 '*.example.com'; do
+  run_helper relay_config_set TEAM_RELAY_DOMAIN "$domain"
+  expect_failure 'must be a name such as' sh "$operator" server start
+done
+run_helper relay_config_set TEAM_RELAY_DOMAIN relay.example.com
+expect_failure 'must be 127.0.0.1' sh "$operator" server start
+run_helper relay_config_set TEAM_RELAY_BIND_ADDRESS 127.0.0.1
+MOCK_PUBLISHED_ADDRESS=127.0.0.1:9001
+export MOCK_PUBLISHED_ADDRESS
+: > "$MOCK_DOCKER_LOG"
+sh "$operator" server start > "$test_dir/https-output"
+assert_contains "$MOCK_DOCKER_LOG" '<up> <-d> <--no-deps> <https>' 'start did not start HTTPS'
+assert_contains "$MOCK_CURL_LOG" '<https://relay.example.com/health/ready>' 'start did not check HTTPS'
+sh "$operator" server logs
+assert_contains "$MOCK_DOCKER_LOG" '<logs> <--tail> <100> <relay> <https>' 'logs left out HTTPS'
+run_helper relay_config_set TEAM_RELAY_DOMAIN ''
+MOCK_HTTPS_CONTAINER=https-container
+: > "$MOCK_DOCKER_LOG"
+sh "$operator" server start
+assert_contains "$MOCK_DOCKER_LOG" '<stop> <https>' 'start left HTTPS running without a domain'
+MOCK_HTTPS_CONTAINER=''
+run_helper relay_config_set TEAM_RELAY_BIND_ADDRESS 0.0.0.0
+MOCK_PUBLISHED_ADDRESS=0.0.0.0:9001
+pass
 
 # Existing containers with this project name must belong to this installation.
 # Block every mutation before it can stop/recreate another checkout's stack.
@@ -337,7 +372,7 @@ export MOCK_INSPECT_FAIL
 : > "$MOCK_DOCKER_LOG"
 sh "$operator" server stop
 assert_contains "$MOCK_DOCKER_LOG" '<inspect> <--format>' 'matching project was not inspected'
-assert_contains "$MOCK_DOCKER_LOG" '<stop> <relay> <state>' 'matching project incorrectly prevented stop'
+assert_contains "$MOCK_DOCKER_LOG" '<stop> <https> <relay> <state>' 'matching project incorrectly prevented stop'
 MOCK_CONTAINER_IDS=''
 export MOCK_CONTAINER_IDS
 

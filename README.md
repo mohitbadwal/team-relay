@@ -24,7 +24,7 @@ this GIF is still a design illustration, not a recording of the app.*
 > audit. Do not expose it to untrusted users or the public internet. In
 > particular, recipient runtimes still run as the workstation user and can read
 > that user's Team Relay credentials or leave a background process behind, and
-> the relay has no built-in request or connection rate limiting. These are
+> the relay limits only failed sign-ins, not requests or connections. These are
 > public-release blockers.
 
 ## Join an existing team
@@ -165,6 +165,15 @@ This installs the relay, Valkey and admin tooling, and guides administrator
 bootstrap. Create invitations following the [admin guide](docs/admin.md), then
 send each teammate the relay address and their invitation privately.
 **Do not send teammates server-start commands or administrator credentials.**
+
+For a server on the internet, let a DNS name lead to it, open ports 80 and 443,
+and add the name. Teammates then use `https://relay.example.com`:
+
+```bash
+./install-docker --domain relay.example.com
+```
+
+Caddy gets the certificate and renews it. The relay's own port stays local.
 
 For a trusted LAN test, use `./install-docker --bind 0.0.0.0` and give teammates
 the host's actual private-IP address, such as `http://192.168.1.4:8080`.

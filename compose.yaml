@@ -29,6 +29,8 @@ services:
       TEAM_RELAY_ADDR: 0.0.0.0:8080
       TEAM_RELAY_HEALTH_URL: http://127.0.0.1:8080/health/ready
       TEAM_RELAY_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+      # Caddy names the caller, so the relay can limit failed sign-ins per address.
+      TEAM_RELAY_BEHIND_PROXY: ${TEAM_RELAY_BEHIND_PROXY:-${TEAM_RELAY_DOMAIN:+1}}
     secrets:
       - bootstrap_token
     ports:
@@ -51,6 +53,34 @@ services:
     networks:
       - frontend
       - backend
+
+  # Started only with a domain: ./install-docker --domain relay.example.com
+  https:
+    profiles: ["https"]
+    image: ${TEAM_RELAY_CADDY_IMAGE:-caddy:2}
+    restart: unless-stopped
+    # Gets the certificate, renews it, and sends plain HTTP on to HTTPS.
+    command: ["caddy", "reverse-proxy", "--from", "${TEAM_RELAY_DOMAIN:-localhost}", "--to", "relay:8080"]
+    # Set these to use one address only, such as 203.0.113.5:443.
+    ports:
+      - "${TEAM_RELAY_HTTP_PUBLISH:-80}:80"
+      - "${TEAM_RELAY_HTTPS_PUBLISH:-443}:443"
+    volumes:
+      - https-certificates:/data
+    depends_on:
+      relay:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /config
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - frontend
 
   # A Docker-only operator can run administrative commands with:
   # docker compose run --rm --no-deps admin <command>
@@ -80,6 +110,7 @@ secrets:
 
 volumes:
   relay-state:
+  https-certificates:
 
 networks:
   # Host port publishing needs a non-internal network on the relay. Keep state

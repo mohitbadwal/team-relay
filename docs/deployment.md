@@ -64,6 +64,31 @@ does not mean the network is trustworthy. Public IPs and non-localhost DNS names
 still require HTTPS; DNS is not resolved to bypass that rule. Publishing does
 not expose Valkey or remove authentication.
 
+### HTTPS with your own name
+
+```bash
+./install-docker --domain relay.example.com
+```
+
+Before you run it, let a DNS record for the name lead to this machine and open
+ports 80 and 443. The installer saves `TEAM_RELAY_DOMAIN` in `team-relay.conf`
+and starts Caddy, which gets a certificate, renews it, and sends plain HTTP on to
+HTTPS. The certificate is kept in the `https-certificates` volume. The relay's own
+port must stay on `127.0.0.1`, so nobody can go around HTTPS.
+
+If HTTPS does not answer yet, the installer says what to check and Caddy keeps
+trying. `./team-relay server logs` then shows the logs of Caddy too. To turn HTTPS
+off, empty `TEAM_RELAY_DOMAIN` and run `./team-relay server restart`.
+
+On an existing relay, each teammate then opens **Settings > Connection >
+Change…**, enters the new address and chooses **The same server at a new
+address**. Nobody needs a new invitation.
+
+An address that sends 60 wrong credentials within a minute gets HTTP 429 until
+that minute is over. People in one office usually share an address, and so this
+limit. On Docker Desktop all callers can look like one address; use a Linux host
+for a server on the internet.
+
 ### Container identity and administration
 
 On Linux, set `TEAM_RELAY_UID` and `TEAM_RELAY_GID` in a private `.env` to the
@@ -177,7 +202,8 @@ they can contain request content.
 
 ## TLS and scaling
 
-Use Caddy, nginx, Traefik, or another standards-based reverse proxy. It must
+`./install-docker --domain NAME` sets up Caddy for you. You can also use your own
+nginx, Traefik, or another standards-based reverse proxy. It must
 support long-lived SSE connections and disable response buffering for `/v1/events`.
 Native clients bound the connection and response-header phase separately, then
 leave a healthy SSE response open until caller cancellation or disconnection;
@@ -185,7 +211,11 @@ do not impose a short total-response timeout at the reverse proxy.
 Identity headers from a reverse proxy are ignored; Team Relay bearer credentials
 remain authoritative.
 
-The relay has no built-in per-device, per-IP, storage-byte, or SSE-connection
+Failed sign-ins are limited per address with `--domain`. With your own proxy, set
+`TEAM_RELAY_BEHIND_PROXY=1` (in `.env` with Docker) to turn this on, but only if
+the proxy adds the address of the caller as the last one in `X-Forwarded-For`.
+
+The relay has no other per-device, per-IP, storage-byte, or SSE-connection
 rate limiting in this preview. For controlled network testing, configure limits
 at the reverse proxy and monitor Redis/Valkey memory. This is compensating
 protection, not a substitute for application-level quotas before public release.

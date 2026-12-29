@@ -4,6 +4,8 @@
 TEAM_RELAY_SERVER_MODE=docker
 TEAM_RELAY_BIND_ADDRESS=127.0.0.1
 TEAM_RELAY_PORT=8080
+# Docker only: the public name for HTTPS, such as relay.example.com. Empty is off.
+TEAM_RELAY_DOMAIN=
 
 # Native server settings (Redis/Valkey must already be running).
 TEAM_RELAY_REDIS_URL=redis://127.0.0.1:6379/0
