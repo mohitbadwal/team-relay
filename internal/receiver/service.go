@@ -20,6 +20,7 @@ import (
 
 	"github.com/mohitbadwal/team-relay/internal/artifact"
 	"github.com/mohitbadwal/team-relay/internal/client"
+	"github.com/mohitbadwal/team-relay/internal/privatefs"
 	"github.com/mohitbadwal/team-relay/internal/protocol"
 	relayruntime "github.com/mohitbadwal/team-relay/internal/runtime"
 )
@@ -56,6 +57,7 @@ type ServiceConfig struct {
 	Capabilities                 []string
 	// WorkDir is where the runtime works, shown in local activity.
 	WorkDir           string
+	WorktreeDir       string // Defaults to a folder beside the pending requests.
 	HeartbeatInterval time.Duration
 	Logger            *slog.Logger
 }
@@ -68,6 +70,7 @@ type Service struct {
 	mutations  *mutationStore
 	activity   *activityLog
 	workDir    string
+	worktrees  string
 	artifacts  *artifact.Manager
 	workspaces map[string]string
 	heartbeat  protocol.AgentHeartbeat
@@ -167,6 +170,9 @@ func NewService(config ServiceConfig) (*Service, error) {
 		digest := sha256.Sum256([]byte("team-relay-approval-authority/v2\x00" + enrollmentFingerprint + "\x00" + effectiveFingerprint))
 		approvalFingerprint = hex.EncodeToString(digest[:])
 	}
+	if config.WorktreeDir == "" {
+		config.WorktreeDir = filepath.Join(filepath.Dir(config.Pending.path), "worktrees")
+	}
 	return &Service{
 		client:     config.Client,
 		controller: config.Controller,
@@ -175,6 +181,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 		mutations:  mutations,
 		activity:   &activityLog{path: activityPath(filepath.Dir(config.Pending.path))},
 		workDir:    config.WorkDir,
+		worktrees:  config.WorktreeDir,
 		artifacts:  config.Artifacts,
 		workspaces: workspaces,
 		heartbeat: protocol.AgentHeartbeat{
@@ -563,7 +570,9 @@ func (s *Service) allowOnceWithApprovalForNotice(ctx context.Context, requestID 
 		return record.Notice.Status, s.recoverOperationLocked(ctx, requestID, record.Notice.ConversationID, record.Notice.Status)
 	}
 	_, hasPreparedOperation := s.mutations.Get(requestID)
-	if !hasPreparedOperation && s.hasActiveExecution() {
+	// While a run is active, only an approval saved before it can start another
+	// one. A new decision has to wait, because that run could be making it.
+	if !hasPreparedOperation && s.hasActiveExecution() && (matchedNotice == nil || !s.hasRoomBeside(record.Notice)) {
 		return protocol.StatusAwaitingApproval, errReceiverBusy
 	}
 	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionAllowOnce, level, grantID, grantPersisted, "")
@@ -909,6 +918,23 @@ func (s *Service) hasActiveExecution() bool {
 	s.runMu.RLock()
 	defer s.runMu.RUnlock()
 	return len(s.active) > 0
+}
+
+// hasRoomBeside reports whether a request may run beside the active ones. Turns
+// of one conversation continue the same session, so they follow each other.
+func (s *Service) hasRoomBeside(notice protocol.RequestNotice) bool {
+	s.runMu.RLock()
+	defer s.runMu.RUnlock()
+	if len(s.active) >= s.controller.MaxConcurrent() {
+		return false
+	}
+	for requestID := range s.active {
+		record, ok := s.pending.Get(requestID)
+		if !ok || record.Notice.ConversationID == notice.ConversationID {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Service) hasActiveRequest(requestID string) bool {
@@ -1452,6 +1478,7 @@ func (s *Service) startExecution(requestID string, status protocol.RequestStatus
 		return nil
 	}
 	executionCtx, cancel := context.WithCancel(s.runCtx)
+	alone := len(s.active) == 0
 	s.active[requestID] = cancel
 	s.activeWG.Add(1)
 	s.runMu.Unlock()
@@ -1462,12 +1489,12 @@ func (s *Service) startExecution(requestID string, status protocol.RequestStatus
 			delete(s.active, requestID)
 			s.runMu.Unlock()
 		}()
-		s.execute(executionCtx, requestID)
+		s.execute(executionCtx, requestID, alone)
 	}()
 	return nil
 }
 
-func (s *Service) execute(ctx context.Context, requestID string) {
+func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 	operation, ok := s.mutations.Get(requestID)
 	if !ok {
 		s.logger.Error("load durable execution claim failed", "request_id", requestID, "error", "operation is missing")
@@ -1603,6 +1630,12 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 	}
 	if s.readsOnly(payload.RequestedAccess) {
 		request.RequestedPolicy = readOnlyRun
+	} else if s.controller.ConfiguredPolicy().AllowWrites {
+		request.WorktreeRoot, err = s.worktreeRoot(payload.ConversationID, alone)
+		if err != nil {
+			s.submitFailure(ctx, requestID, executionClaimID, fmt.Errorf("prepare a separate folder beside the other request: %w", err))
+			return
+		}
 	}
 	if sandbox != nil {
 		request.Attachments = append([]string(nil), sandbox.Attachments...)
@@ -1647,6 +1680,21 @@ func (s *Service) execute(ctx context.Context, requestID string) {
 	} else if err != nil {
 		s.logger.Error("submit runtime result failed", "request_id", requestID, "error", relayruntime.SafeSummary(err.Error()))
 	}
+}
+
+// worktreeRoot returns the folder for a run's own Git worktrees, or nothing
+// for one that has the projects to itself. A conversation that got one keeps it,
+// so that a later turn finds its work. Nothing here is ever deleted: it can hold
+// work that exists nowhere else.
+func (s *Service) worktreeRoot(conversationID string, alone bool) (string, error) {
+	digest := sha256.Sum256([]byte(conversationID))
+	path := filepath.Join(s.worktrees, hex.EncodeToString(digest[:6]))
+	if alone {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+	}
+	return path, privatefs.EnsureDirectory(path)
 }
 
 func (s *Service) submitFailure(ctx context.Context, requestID, executionClaimID string, executionErr error) {

@@ -220,6 +220,12 @@ func runDaemon(parent context.Context, opts options, config appconfig.Config, co
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
+	// Not the state directory: on a Mac its path has a space, which breaks many
+	// build tools.
+	worktrees := ""
+	if home, homeErr := os.UserHomeDir(); homeErr == nil {
+		worktrees = filepath.Join(home, ".team-relay", "worktrees")
+	}
 	service, err := receiver.NewService(receiver.ServiceConfig{
 		Client:                       relayClient,
 		Controller:                   controller,
@@ -231,6 +237,7 @@ func runDaemon(parent context.Context, opts options, config appconfig.Config, co
 		AcceptingRequests:            opts.accepting,
 		Workspaces:                   config.Workspaces,
 		WorkDir:                      config.Profiles[config.Receiver.Profile].WorkDir,
+		WorktreeDir:                  worktrees,
 		HeartbeatInterval:            25 * time.Second,
 		Logger:                       logger,
 	})

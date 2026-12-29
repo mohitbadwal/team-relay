@@ -191,7 +191,7 @@ func setup(arguments []string) error {
 	configuration := config.Config{
 		Version:  1,
 		Relay:    config.RelayConfig{URL: strings.TrimRight(*serverURL, "/"), TokenFile: tokenPath},
-		Receiver: config.ReceiverConfig{Profile: "default", MaxConcurrent: 1, DisplayName: strings.TrimSpace(*name), DeviceName: strings.TrimSpace(*deviceName)},
+		Receiver: config.ReceiverConfig{Profile: "default", MaxConcurrent: config.DefaultMaxConcurrent, DisplayName: strings.TrimSpace(*name), DeviceName: strings.TrimSpace(*deviceName)},
 		Profiles: map[string]config.ReceiverProfile{
 			"default": {
 				Runtime: *runtimeID, Executable: *executable, Model: selectedModel, WorkDir: absWorkDir,

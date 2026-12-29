@@ -171,7 +171,10 @@ teammate's computer.
   are durable before the current request's relay decision is attempted. An
   ambiguous retry must reuse that choice; a conflicting click cannot replace
   it. The receiver refuses to create an interactive approval or standing grant
-  for another request while a teammate runtime is active. Revoking the grant
+  for another request while a teammate runtime is active. Only a standing grant
+  saved before can start a second request beside it, up to `max_concurrent`, so
+  a running agent cannot approve one; the control API stays locked until every
+  run has ended. Revoking the grant
   writes a durable tombstone that prevents crash recovery from recreating it.
   Revocation prevents new matches but does not revoke a per-request decision
   already durably prepared under it; a later explicit approval can intentionally
@@ -264,7 +267,11 @@ relay both people trust. There is no code for the two people to compare yet.
   filesystem path; environment-variable scrubbing and output redaction are not
   a complete isolation boundary. The receiver blocks approval of a second
   request while a runtime is active, but a hostile runtime with shell/write
-  access may still evade process-local controls or leave a background process.
+  access may still evade process-local controls or leave a background process
+  that approves requests after the run, or edit the saved grants on disk, which
+  the receiver reads when it starts.
+- A request that runs beside another is told to change only its own Git
+  worktree. That is an instruction to the agent, not a filesystem boundary.
   Separate child-process identity/filesystem isolation is required before public
   release.
 - The relay has no built-in per-device, per-IP, storage-byte, or SSE-connection

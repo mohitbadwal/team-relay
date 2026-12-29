@@ -30,6 +30,7 @@ type fakeRelayClient struct {
 	inbox         protocol.InboxResponse
 	outbox        []protocol.Request
 	payload       protocol.ExecutionPayload
+	payloads      map[string]protocol.ExecutionPayload // By request, instead of payload.
 	proposal      protocol.ProposalPayload
 	order         []string
 	heartbeat     chan struct{}
@@ -134,8 +135,11 @@ func (f *fakeRelayClient) InspectProposal(_ context.Context, _ string) (*protoco
 	return &copy, nil
 }
 
-func (f *fakeRelayClient) FetchExecution(_ context.Context, _ string) (*protocol.ExecutionPayload, error) {
+func (f *fakeRelayClient) FetchExecution(_ context.Context, requestID string) (*protocol.ExecutionPayload, error) {
 	f.record("fetch")
+	if payload, ok := f.payloads[requestID]; ok {
+		return &payload, nil
+	}
 	copy := f.payload
 	return &copy, nil
 }
@@ -491,7 +495,7 @@ func TestExecutionPayloadMustMatchApprovedPendingNoticeBeforeMarkRunning(t *test
 			}
 			putBoundApprovalClaim(t, service, notice, "agent_recipient")
 
-			service.execute(context.Background(), notice.RequestID)
+			service.execute(context.Background(), notice.RequestID, true)
 
 			relay.mu.Lock()
 			markedClaim := relay.markedClaim
@@ -568,7 +572,7 @@ func TestApprovedNoticeBindingSurvivesMutablePendingAndPayloadReplacement(t *tes
 		t.Fatal(err)
 	}
 
-	service.execute(context.Background(), originalNotice.RequestID)
+	service.execute(context.Background(), originalNotice.RequestID, true)
 
 	relay.mu.Lock()
 	order := append([]string(nil), relay.order...)
@@ -617,7 +621,7 @@ func TestLegacyAuthorityBoundMutationWithoutApprovedNoticeNeverExecutes(t *testi
 		t.Fatal(err)
 	}
 	service.approvalAuthority = ApprovalAuthority{Fingerprint: "authority-test", RecipientAgentID: "agent_recipient"}
-	service.execute(context.Background(), notice.RequestID)
+	service.execute(context.Background(), notice.RequestID, true)
 	relay.mu.Lock()
 	order := append([]string(nil), relay.order...)
 	relay.mu.Unlock()

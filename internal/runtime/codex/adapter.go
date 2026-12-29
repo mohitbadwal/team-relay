@@ -587,8 +587,10 @@ func codexWritableDirectories(request relayruntime.RunRequest, policy relayrunti
 			seen[workspace.Path] = struct{}{}
 		}
 	}
-	if request.ReturnDirectory != "" {
-		seen[request.ReturnDirectory] = struct{}{}
+	for _, path := range []string{request.ReturnDirectory, request.WorktreeRoot} {
+		if path != "" {
+			seen[path] = struct{}{}
+		}
 	}
 	paths := make([]string, 0, len(seen))
 	for path := range seen {

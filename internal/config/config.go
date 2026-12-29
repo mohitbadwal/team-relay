@@ -34,6 +34,10 @@ const DefaultRuntimeSecs = 2 * 60 * 60
 // formerRuntimeSecs was written into every config by setup, so nobody chose it.
 const formerRuntimeSecs = 900
 
+// DefaultMaxConcurrent is for new setups and for a config that names no number.
+// More than one needs a saved approval; see receiver.Service.hasRoomBeside.
+const DefaultMaxConcurrent = 2
+
 type ReceiverConfig struct {
 	DisplayName   string `yaml:"display_name,omitempty"`
 	DeviceName    string `yaml:"device_name,omitempty"`
@@ -192,7 +196,7 @@ func (c *Config) normalize() error {
 		c.Receiver.Profile = "default"
 	}
 	if c.Receiver.MaxConcurrent <= 0 {
-		c.Receiver.MaxConcurrent = 1
+		c.Receiver.MaxConcurrent = DefaultMaxConcurrent
 	}
 	if c.Receiver.RuntimeSecs <= 0 || c.Receiver.RuntimeSecs == formerRuntimeSecs {
 		c.Receiver.RuntimeSecs = DefaultRuntimeSecs

@@ -38,7 +38,7 @@ func TestCommandArgsKeepPromptOutOfArgvAndPreserveLocalContext(t *testing.T) {
 	request := relayruntime.RunRequest{
 		Prompt:          "TOKEN=do-not-put-in-argv",
 		Workspaces:      []relayruntime.Workspace{{Path: "/approved/repo", Mode: relayruntime.WorkspaceWritable}},
-		ReturnDirectory: "/request/return",
+		ReturnDirectory: "/request/return", WorktreeRoot: "/request/worktrees",
 	}
 	session := adapter.sessionRef("session_1", policy)
 	request.Session = session
@@ -54,7 +54,7 @@ func TestCommandArgsKeepPromptOutOfArgvAndPreserveLocalContext(t *testing.T) {
 		"mcp__team-relay__get_request_status", "mcp__team-relay__continue_teammate_conversation",
 		"mcp__team-relay__cancel_request", "mcp__team-relay__download_teammate_file",
 		"mcp__team-relay__read_teammate_messages",
-		"--add-dir /approved/repo",
+		"--add-dir /approved/repo", "--add-dir /request/worktrees",
 		"--resume session_1",
 	} {
 		if !strings.Contains(joined, required) {
