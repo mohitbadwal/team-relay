@@ -91,6 +91,9 @@ func run(logger *slog.Logger) error {
 	adminHandler.RegisterRoutes(mux)
 	collaboration.NewHandler(collaborationStore, adminHandler.AuthenticateRequest, hub, logger).RegisterRoutes(mux)
 	handler := server.WithSecurityHeaders(mux)
+	if envOrDefault("TEAM_RELAY_BEHIND_PROXY", "") != "" {
+		handler = server.LimitFailedSignIns(handler)
+	}
 	address := envOrDefault("TEAM_RELAY_ADDR", "127.0.0.1:8080")
 	httpServer := &http.Server{
 		Addr:              address,

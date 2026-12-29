@@ -83,7 +83,8 @@ case "$relay_action" in
     # recovery commands even when the operator has just mistyped bind/port.
     TEAM_RELAY_BIND_ADDRESS=127.0.0.1
     TEAM_RELAY_PORT=8080
-    export TEAM_RELAY_BIND_ADDRESS TEAM_RELAY_PORT ;;
+    TEAM_RELAY_DOMAIN=$(relay_config_get TEAM_RELAY_DOMAIN)
+    export TEAM_RELAY_BIND_ADDRESS TEAM_RELAY_PORT TEAM_RELAY_DOMAIN ;;
 esac
 relay_compose() {
   docker compose --project-directory "$relay_conf_dir" -f "$relay_conf_dir/compose.yaml" "$@"
@@ -114,18 +115,25 @@ relay_ready() {
 case "$relay_action" in
   start)
     relay_compose up -d state relay
-    relay_ready ;;
+    relay_ready
+    relay_https_up
+    relay_https_ready ;;
   restart)
     # Compose restart alone does not apply edited bind/port settings.
     relay_compose up -d state
     relay_compose up -d --no-deps --force-recreate relay
-    relay_ready ;;
-  stop) relay_compose stop relay state ;;
+    relay_ready
+    relay_compose --profile https stop https
+    relay_https_up
+    relay_https_ready ;;
+  stop) relay_compose --profile https stop https relay state ;;
   status) relay_compose ps --all ;;
   logs)
+    set -- relay
+    [ -z "$TEAM_RELAY_DOMAIN" ] || set -- relay https
     if [ "$relay_follow" -eq 1 ]; then
-      relay_compose logs --tail 100 --follow relay
+      relay_compose logs --tail 100 --follow "$@"
     else
-      relay_compose logs --tail 100 relay
+      relay_compose logs --tail 100 "$@"
     fi ;;
 esac

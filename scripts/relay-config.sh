@@ -8,7 +8,7 @@ relay_config_fail() {
 
 relay_config_key_valid() {
   case "$1" in
-    TEAM_RELAY_SERVER_MODE|TEAM_RELAY_BIND_ADDRESS|TEAM_RELAY_PORT|TEAM_RELAY_REDIS_URL|TEAM_RELAY_BOOTSTRAP_TOKEN_FILE|TEAM_RELAY_SERVER_EXECUTABLE|TEAM_RELAY_RECEIVER_EXECUTABLE|TEAM_RELAY_RECEIVER_CONFIG|TEAM_RELAY_RECEIVER_STATE_DIR|TEAM_RELAY_RECEIVER_CONTROL_ADDRESS) return 0 ;;
+    TEAM_RELAY_SERVER_MODE|TEAM_RELAY_BIND_ADDRESS|TEAM_RELAY_PORT|TEAM_RELAY_DOMAIN|TEAM_RELAY_REDIS_URL|TEAM_RELAY_BOOTSTRAP_TOKEN_FILE|TEAM_RELAY_SERVER_EXECUTABLE|TEAM_RELAY_RECEIVER_EXECUTABLE|TEAM_RELAY_RECEIVER_CONFIG|TEAM_RELAY_RECEIVER_STATE_DIR|TEAM_RELAY_RECEIVER_CONTROL_ADDRESS) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -95,20 +95,67 @@ relay_config_init() {
   relay_config_validate
 }
 
+# A public name only: Caddy asks for a certificate for exactly this text.
+relay_domain_valid() {
+  case "$1" in
+    *[!a-z0-9.-]*|*[[:upper:]]*|.*|*.|-*|*-|*..*|*.-*|*-.*) return 1 ;;
+    *.*[a-z]*) [ "${#1}" -le 253 ] ;;
+    *) return 1 ;;
+  esac
+}
+
 relay_config_docker_values() {
+  TEAM_RELAY_DOMAIN=$(relay_config_get TEAM_RELAY_DOMAIN)
+  if [ -n "$TEAM_RELAY_DOMAIN" ] && ! relay_domain_valid "$TEAM_RELAY_DOMAIN"; then
+    relay_config_fail "TEAM_RELAY_DOMAIN must be a name such as relay.example.com, in small letters and without https://"
+  fi
   TEAM_RELAY_BIND_ADDRESS=$(relay_config_get TEAM_RELAY_BIND_ADDRESS 127.0.0.1)
   TEAM_RELAY_PORT=$(relay_config_get TEAM_RELAY_PORT 8080)
   case "$TEAM_RELAY_BIND_ADDRESS" in
     127.0.0.1|0.0.0.0) ;;
     *) relay_config_fail "TEAM_RELAY_BIND_ADDRESS must be 127.0.0.1 or 0.0.0.0" ;;
   esac
+  # An open plain port beside HTTPS would let anyone go around it.
+  if [ -n "$TEAM_RELAY_DOMAIN" ] && [ "$TEAM_RELAY_BIND_ADDRESS" != 127.0.0.1 ]; then
+    relay_config_fail "with TEAM_RELAY_DOMAIN, TEAM_RELAY_BIND_ADDRESS must be 127.0.0.1"
+  fi
   case "$TEAM_RELAY_PORT" in
     ''|*[!0-9]*) relay_config_fail "TEAM_RELAY_PORT must be a number from 0 to 65535" ;;
   esac
   if [ "${#TEAM_RELAY_PORT}" -gt 5 ] || [ "$TEAM_RELAY_PORT" -gt 65535 ]; then
     relay_config_fail "TEAM_RELAY_PORT must be a number from 0 to 65535"
   fi
-  export TEAM_RELAY_BIND_ADDRESS TEAM_RELAY_PORT
+  export TEAM_RELAY_BIND_ADDRESS TEAM_RELAY_PORT TEAM_RELAY_DOMAIN
+}
+
+# Caddy runs only while a domain is set. Its certificates are kept either way.
+relay_https_up() {
+  if [ -n "$TEAM_RELAY_DOMAIN" ]; then
+    relay_compose up -d --no-deps https
+  elif [ -n "$(relay_compose --profile https ps -q https)" ]; then
+    relay_compose --profile https stop https
+  fi
+}
+
+# The first certificate takes a moment, and needs the name to lead here.
+relay_https_ready() {
+  [ -n "$TEAM_RELAY_DOMAIN" ] || return 0
+  printf 'Waiting for HTTPS at %s' "$TEAM_RELAY_DOMAIN"
+  relay_attempt=0
+  until curl --disable --noproxy '*' --fail --silent --output /dev/null \
+    --connect-timeout 2 --max-time 5 "https://$TEAM_RELAY_DOMAIN/health/ready"; do
+    relay_attempt=$((relay_attempt + 1))
+    if [ "$relay_attempt" -ge 20 ]; then
+      printf ' not ready yet.\n'
+      printf 'The relay runs, but https://%s does not answer from here. Check that:\n' "$TEAM_RELAY_DOMAIN" >&2
+      printf '  - its DNS record leads to this machine\n  - ports 80 and 443 are open to the internet\n' >&2
+      printf 'Caddy keeps trying by itself. To see why: ./team-relay server logs\n' >&2
+      return 0
+    fi
+    printf '.'
+    sleep 2
+  done
+  printf ' ready.\n'
 }
 
 relay_assert_docker_project_dir() {

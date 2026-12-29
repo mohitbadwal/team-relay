@@ -39,7 +39,7 @@ func TestScreenShareThroughHTTPSRelay(t *testing.T) {
 	mux := http.NewServeMux()
 	handler.RegisterRoutes(mux)
 	collaboration.NewHandler(collab, handler.AuthenticateRequest, hub, nil).RegisterRoutes(mux)
-	backend := httptest.NewServer(server.WithSecurityHeaders(mux))
+	backend := httptest.NewServer(server.LimitFailedSignIns(server.WithSecurityHeaders(mux)))
 	t.Cleanup(backend.Close)
 	target, _ := url.Parse(backend.URL)
 	relay := httptest.NewUnstartedServer(httputil.NewSingleHostReverseProxy(target))
