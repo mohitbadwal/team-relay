@@ -157,10 +157,17 @@ func (s *Service) Stop(requestID string) error {
 		}
 		return err
 	}
-	// Before the runtime starts there is nothing to end, and the relay must
-	// still hear that the run began before it accepts that it was stopped.
+	// Before the runtime starts there is nothing to end but the wait for room, and
+	// the relay must still hear that the run began before it accepts that it was
+	// stopped.
 	if run.Phase == mutationRuntimeStarted {
 		cancel()
+		return nil
+	}
+	s.runMu.RLock()
+	defer s.runMu.RUnlock()
+	if stopWaiting := s.waiting[requestID]; stopWaiting != nil {
+		stopWaiting()
 	}
 	return nil
 }
