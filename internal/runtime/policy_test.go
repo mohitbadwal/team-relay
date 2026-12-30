@@ -44,7 +44,7 @@ func TestEffectivePolicyCanNarrowGuardedWrite(t *testing.T) {
 	if effective.AllowWrites || effective.AllowShell || effective.AllowNetwork || effective.AllowMCPs {
 		t.Fatalf("read-only request was not narrowed: %#v", effective)
 	}
-	for _, required := range []string{"rm", "unlink", "git rm", "xargs rm", "find * -delete", "find * -exec rm", "git reset --hard", "git push * --force*", "shutdown", "osascript *shut down*", "gh repo delete", "terraform destroy"} {
+	for _, required := range []string{"rm", "unlink", "git rm", "xargs rm", "find * -delete", "find * -exec rm", "git reset --hard", "git push * --force*", "shutdown", "osascript *shut down*", "gh repo delete", "brew uninstall", "terraform destroy"} {
 		if !slices.Contains(effective.DeniedCommands, required) {
 			t.Fatalf("baseline deny %q missing from %#v", required, effective.DeniedCommands)
 		}

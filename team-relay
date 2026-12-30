@@ -9,9 +9,14 @@ relay_conf_file="$script_dir/team-relay.conf"
 
 usage() {
   cat <<'EOF'
-Usage: ./team-relay server|receiver start|stop|restart|status|logs [--config FILE] [--follow]
+Usage: ./team-relay invite NAME   Invite someone; prints what to send them
+       ./team-relay people        List people, their computers and open invitations
+       ./team-relay remove ID     Remove a person, computer or invitation
+       ./team-relay server|receiver start|stop|restart|status|logs [--config FILE] [--follow]
        ./team-relay config [--config FILE]
 
+Run invite, people and remove on the Docker server. For another computer of
+someone who is in already, use their ID: ./team-relay invite mem_...
 Edit team-relay.conf, then restart the affected service to apply changes.
 Server uses Docker or a native user service according to its configuration.
 Receiver always uses a native user service; run ./install-native first.
@@ -24,6 +29,15 @@ case "${1:-}" in
   ''|-h|--help|help) usage; exit 0 ;;
   server|receiver) relay_role=$1; shift; relay_action=${1:-}; [ "$#" -eq 0 ] || shift ;;
   config) relay_role=config; relay_action=config; shift ;;
+  people) relay_role='admin'; relay_action=people; shift ;;
+  invite|remove)
+    relay_role='admin'; relay_action=$1; relay_subject=${2:-}
+    case "$relay_subject" in
+      ''|-*)
+        [ "$relay_action" = remove ] || relay_config_fail "say who, such as: ./team-relay invite \"Alice\""
+        relay_config_fail "give the ID that ./team-relay people shows" ;;
+    esac
+    shift 2 ;;
   *) usage >&2; exit 1 ;;
 esac
 relay_follow=0
@@ -38,6 +52,7 @@ while [ "$#" -gt 0 ]; do
 done
 case "$relay_action" in
   start|stop|restart|status|logs) ;;
+  invite|people|remove) [ "$relay_role" = admin ] || relay_config_fail "$relay_action is a top-level command" ;;
   config) [ "$relay_role" = config ] || relay_config_fail "config is a top-level command" ;;
   *) relay_config_fail "choose start, stop, restart, status, or logs" ;;
 esac
@@ -57,6 +72,9 @@ case "$relay_mode" in
   docker|native) ;;
   *) relay_config_fail "TEAM_RELAY_SERVER_MODE must be docker or native" ;;
 esac
+if [ "$relay_role" = admin ] && [ "$relay_mode" = native ]; then
+  relay_config_fail "$relay_action needs the Docker server; for a native one use team-relay-admin (see docs/admin.md)"
+fi
 if [ "$relay_role" = receiver ] || [ "$relay_mode" = native ]; then
   if [ "$relay_role" = receiver ]; then
     relay_executable=$(relay_config_get TEAM_RELAY_RECEIVER_EXECUTABLE bin/team-relay-agent)
@@ -112,7 +130,58 @@ relay_ready() {
   done
   printf 'Server ready locally at http://127.0.0.1:%s (listening on %s:%s).\n' "$relay_port" "$TEAM_RELAY_BIND_ADDRESS" "$relay_port"
 }
+relay_admin() {
+  [ -s "$relay_conf_dir/secrets/admin-token" ] || relay_config_fail "this server has no administrator yet; run ./install-docker"
+  relay_noun=$1
+  relay_verb=$2
+  shift 2
+  relay_compose --progress quiet run --rm --no-deps -T \
+    --volume "$relay_conf_dir/secrets:/run/team-relay-admin:ro" admin "$relay_noun" "$relay_verb" \
+    --server http://relay:8080 --token-file /run/team-relay-admin/admin-token "$@" </dev/null
+}
+relay_teammate_url() {
+  if [ -n "$TEAM_RELAY_DOMAIN" ]; then
+    printf 'https://%s\n' "$TEAM_RELAY_DOMAIN"
+  elif [ "$(relay_config_get TEAM_RELAY_BIND_ADDRESS 127.0.0.1)" = 0.0.0.0 ]; then
+    printf 'http://IP-OF-THIS-SERVER:%s\n' "$(relay_config_get TEAM_RELAY_PORT 8080)"
+  else
+    printf 'http://127.0.0.1:%s (only on this computer; see docs/deployment.md)\n' "$(relay_config_get TEAM_RELAY_PORT 8080)"
+  fi
+}
 case "$relay_action" in
+  invite)
+    case "$relay_subject" in
+      mem_*) set -- --member "$relay_subject" ;;
+      *) set -- --name "$relay_subject" ;;
+    esac
+    relay_invite=$(relay_admin invite create "$@") || relay_config_fail "could not create the invitation"
+    relay_invite=$(printf '%s\n' "$relay_invite" | sed -n 's/^Invite token (shown once): //p')
+    [ -n "$relay_invite" ] || relay_config_fail "could not read the invitation"
+    cat <<EOF
+Send this privately to $relay_subject. It works once, within 24 hours.
+
+Server:     $(relay_teammate_url)
+Invitation: $relay_invite
+
+New to Team Relay? Install the app, then enter both:
+  git clone https://github.com/mohitbadwal/team-relay.git && cd team-relay && ./install-native
+Have it already? Settings > Connection > Change… > Another server
+EOF
+    ;;
+  people)
+    printf 'People: ID, role, status, name, email\n'
+    relay_admin member list
+    printf '\nComputers: ID, status, agent ID, agent, permission, name\n'
+    relay_admin device list
+    printf '\nOpen invitations: ID, status, expires, for\n'
+    relay_admin invite list | awk -F '\t' '$2 == "pending"' ;;
+  remove)
+    case "$relay_subject" in
+      mem_*) relay_admin member revoke "$relay_subject" ;;
+      dev_*) relay_admin device revoke "$relay_subject" ;;
+      inv_*) relay_admin invite revoke "$relay_subject" ;;
+      *) relay_config_fail "give the ID that ./team-relay people shows" ;;
+    esac ;;
   start)
     relay_compose up -d state relay
     relay_ready

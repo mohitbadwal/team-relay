@@ -1,6 +1,7 @@
 package receiver
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +20,32 @@ const pendingStoreVersion = 1
 type PendingRecord struct {
 	Notice     protocol.RequestNotice `json:"notice"`
 	ReceivedAt time.Time              `json:"received_at"`
+	// Saved says why a saved approval that covers the request has not started it.
+	Saved SavedApproval `json:"saved_approval,omitempty"`
+}
+
+type SavedApproval string
+
+const (
+	SavedApprovalQueued SavedApproval = "queued"  // Starts once the agent has room.
+	SavedApprovalTooOld SavedApproval = "too_old" // The person has to choose.
+)
+
+// ReadPending reads the waiting requests without the receiver, which gives
+// nothing away while an agent runs.
+func ReadPending(stateDir string) ([]PendingRecord, error) {
+	data, err := readChangingFile(filepath.Join(stateDir, "pending_requests.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return []PendingRecord{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	store := PendingStore{requests: map[string]PendingRecord{}}
+	if err := store.parse(data); err != nil {
+		return nil, err
+	}
+	return store.List(), nil
 }
 
 type pendingSnapshot struct {
@@ -34,6 +61,7 @@ type PendingStore struct {
 	mu       sync.RWMutex
 	path     string
 	requests map[string]PendingRecord
+	saved    []byte // The requests as last written.
 }
 
 func NewPendingStore(path string) (*PendingStore, error) {
@@ -86,11 +114,12 @@ func (s *PendingStore) Upsert(notice protocol.RequestNotice) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	received := time.Now().UTC()
-	if existing, ok := s.requests[notice.RequestID]; ok {
-		received = existing.ReceivedAt
+	record, ok := s.requests[notice.RequestID]
+	if !ok {
+		record.ReceivedAt = time.Now().UTC()
 	}
-	s.requests[notice.RequestID] = PendingRecord{Notice: notice, ReceivedAt: received}
+	record.Notice = notice
+	s.requests[notice.RequestID] = record
 	return s.writeLocked()
 }
 
@@ -102,6 +131,18 @@ func (s *PendingStore) UpdateStatus(requestID string, status protocol.RequestSta
 		return fmt.Errorf("request %q is not in the local inbox", requestID)
 	}
 	record.Notice.Status = status
+	s.requests[requestID] = record
+	return s.writeLocked()
+}
+
+func (s *PendingStore) SetSaved(requestID string, saved SavedApproval) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	record, ok := s.requests[requestID]
+	if !ok || record.Saved == saved {
+		return nil
+	}
+	record.Saved = saved
 	s.requests[requestID] = record
 	return s.writeLocked()
 }
@@ -128,11 +169,12 @@ func (s *PendingStore) Replace(notices []protocol.RequestNotice) error {
 		if notice.Status == "" {
 			notice.Status = protocol.StatusAwaitingApproval
 		}
-		received := now
-		if existing, ok := s.requests[notice.RequestID]; ok {
-			received = existing.ReceivedAt
+		record, ok := s.requests[notice.RequestID]
+		if !ok {
+			record.ReceivedAt = now
 		}
-		next[notice.RequestID] = PendingRecord{Notice: notice, ReceivedAt: received}
+		record.Notice = notice
+		next[notice.RequestID] = record
 	}
 	s.requests = next
 	return s.writeLocked()
@@ -146,6 +188,10 @@ func (s *PendingStore) load() error {
 	if err != nil {
 		return fmt.Errorf("read pending store: %w", err)
 	}
+	return s.parse(data)
+}
+
+func (s *PendingStore) parse(data []byte) error {
 	var snapshot pendingSnapshot
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		return fmt.Errorf("parse pending store: %w", err)
@@ -161,7 +207,16 @@ func (s *PendingStore) load() error {
 	return nil
 }
 
+// writeLocked leaves the file alone when nothing changed: the Mac app looks at the
+// requests whenever it is written, and the inbox is read every 25 seconds.
 func (s *PendingStore) writeLocked() error {
+	requests, err := json.Marshal(s.requests)
+	if err != nil {
+		return fmt.Errorf("encode pending requests: %w", err)
+	}
+	if s.saved != nil && bytes.Equal(requests, s.saved) {
+		return nil
+	}
 	snapshot := pendingSnapshot{Version: pendingStoreVersion, UpdatedAt: time.Now().UTC(), Requests: make(map[string]PendingRecord, len(s.requests))}
 	for key, value := range s.requests {
 		snapshot.Requests[key] = value
@@ -173,5 +228,6 @@ func (s *PendingStore) writeLocked() error {
 	if err := privatefs.AtomicWriteFile(s.path, append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("publish pending store: %w", err)
 	}
+	s.saved = requests
 	return nil
 }

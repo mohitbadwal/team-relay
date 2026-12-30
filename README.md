@@ -106,9 +106,13 @@ Seeing what you asked needs the relay to be updated too. With an older relay
 requests still work, without these details or what you asked.
 
 Click the Team Relay icon in the menu bar to open the window at whatever is
-waiting for you. A new request arrives as a notification with a sound; clicking
-it opens that request, and nothing is allowed from the notification itself. In
-the window you can:
+waiting for you. A new request arrives as a notification with a soft tone, and an
+offer to show you a screen with two. You can hear both in **Settings**.
+Clicking the notification opens that request, and nothing is allowed from the
+notification itself. While your agent works for one teammate you still hear about
+others, and can answer them when it finishes. A question waits up to 8 hours, a
+message 24. A saved approval does not start a request that reaches you more than 30
+minutes late; you are asked instead. In the window you can:
 
 - Allow a request once, for this conversation for 30 minutes, always for that
   teammate or always for your team. You can also decline it or reply yourself.
@@ -166,9 +170,8 @@ git clone https://github.com/mohitbadwal/team-relay.git && cd team-relay && ./in
 ```
 
 This installs the relay, Valkey and admin tooling, and guides administrator
-bootstrap. Create invitations following the [admin guide](docs/admin.md), then
-send each teammate the relay address and their invitation privately.
-**Do not send teammates server-start commands or administrator credentials.**
+bootstrap. **Do not send teammates server-start commands or administrator
+credentials.** They only need an invitation.
 
 For a server on the internet, let a DNS name lead to it, open ports 80 and 443,
 and add the name. Teammates then use `https://relay.example.com`:
@@ -183,6 +186,54 @@ For a trusted LAN test, use `./install-docker --bind 0.0.0.0` and give teammates
 the host's actual private-IP address, such as `http://192.168.1.4:8080`.
 Never give them `0.0.0.0` as a destination. HTTP is unencrypted: tokens, prompts
 and files can be observed on the network. Use HTTPS for normal shared deployments.
+
+#### Everyday commands
+
+Run these on the server, in the `team-relay` folder:
+
+| To | Run |
+|---|---|
+| Invite someone | `./team-relay invite "Alice"` |
+| See people, computers and open invitations | `./team-relay people` |
+| Remove one of them | `./team-relay remove ID` |
+| Update the server | `git pull && ./install-docker` ([small server](#on-a-small-public-server)) |
+| See its state, or its log | `./team-relay server status`, `./team-relay server logs` |
+| Restart it | `./team-relay server restart` |
+
+`invite` prints the server address, the invitation and the steps, ready to send.
+Send it privately: whoever has it can join. It works once, within 24 hours. For
+another computer of the same person, use the ID that `people` shows:
+`./team-relay invite mem_...`. Removing a person removes all of their computers.
+
+From your own computer, put the command after `ssh`:
+`ssh my-server 'cd team-relay && ./team-relay invite "Alice"'`.
+
+#### On a small public server
+
+The smallest cloud machine is enough to run the relay (about 0.6 GB of memory),
+but too small to build it. So build it on your own computer and send it over.
+
+1. Create a Linux machine with Git and Docker, and open ports 80 and 443. On it,
+   run `git clone https://github.com/mohitbadwal/team-relay.git`.
+2. Point a DNS name at its public IP address with an A record. On Cloudflare,
+   choose **DNS only**.
+3. On your own computer, in this repository, build the relay and send it. Use
+   `linux/arm64` for an ARM machine:
+
+   ```bash
+   docker buildx build --platform linux/amd64 -t team-relay:local --output type=docker,dest=- . | gzip | ssh my-server 'gunzip | docker load'
+   ```
+
+4. Install it. The first time, it asks for your team name, your name and email:
+
+   ```bash
+   ssh -t my-server 'cd team-relay && git pull && ./install-docker --no-build --domain relay.example.com'
+   ```
+
+To update it, run steps 3 and 4 again; you can leave out `--domain`. On Google
+Cloud, `gcloud compute ssh my-server --command '...'` does the same as `ssh`.
+Without a static IP address, stopping and starting the machine changes the
+address, and the DNS record must follow.
 
 ### Without Docker
 
@@ -411,12 +462,21 @@ it. Your pointer is in the picture; theirs is drawn on your screen with their
 name, and hides while another window covers that spot. They can point, not click
 or type.
 
+To talk while you share, tick **Share my microphone** before you click **Show**,
+or click **Mic off** in the blue bar at any time; the app remembers your choice.
+They hear you once they join, about a third of a second late, and can mute you.
+You do not hear them. In a noisy place, turn on **Remove background noise** in
+**Settings**; while you talk you can then also choose **Voice Isolation** under Mic
+Mode in the menu bar. It is off at first because it needs far more of the
+processor than everything else in a share. With the microphone off, nothing
+listens.
+
 While watching, pinch or press **+** and **-** to zoom, scroll to move around and
 press **0** to see everything. **Follow** keeps their pointer in view. If you
 minimize the window, click **Show** in the Team Relay window, or its Dock or
 menu-bar icon, to get it back.
 
-Both people need this version of the app. On the same network, video goes
+Both people need this version of the app. On the same network, video and voice go
 directly between the Macs. Otherwise the app falls back to the relay after a few
 seconds, and the window says **via relay**. That needs an updated relay with an
 HTTPS address both Macs can reach; the app refuses this route over plain HTTP. A
@@ -425,10 +485,10 @@ the `Upgrade` and `Connection` headers forwarded). A share through the relay use
 up to 8 Mbit/s in and out of the server, usually much less, and ends after two
 hours or 8 GiB.
 
-There is one viewer per share and no audio. macOS asks once for Screen Recording
-on the sharing Mac and Local Network on both. The installer signs the app with a
-certificate it makes once and keeps on your Mac, so that Screen Recording stays
-allowed after an update.
+There is one viewer per share, and sound from apps is not shared. macOS asks once
+for Screen Recording on the sharing Mac, Local Network on both, and Microphone when
+you first turn it on. The installer signs the app with a certificate it makes once
+and keeps on your Mac, so that these stay allowed after an update.
 
 ## Receiver permission profiles
 

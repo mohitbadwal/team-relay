@@ -1,8 +1,9 @@
 // Run from the repository root:
-//   swiftc desktop/macos/ScreenShare.swift desktop/macos/selfcheck/main.swift -o /tmp/screen-check && /tmp/screen-check
-// Sends synthetic pictures through the real encoder, TLS connection and
-// decoder on this Mac. Captures no screen and needs no permission.
+//   swiftc desktop/macos/ScreenShare.swift desktop/macos/ScreenVoice.swift desktop/macos/selfcheck/main.swift -o /tmp/screen-check && /tmp/screen-check
+// Sends synthetic pictures and sound through the real encoders, TLS connection
+// and decoders on this Mac. Captures no screen or microphone and plays silently.
 import AppKit
+import AVFoundation
 import VideoToolbox
 
 setvbuf(stdout, nil, _IONBF, 0)
@@ -152,4 +153,58 @@ check(shows([listed(9, 50, area.insetBy(dx: 50, dy: 50)), sharedWindow]), "point
 check(!shows([listed(9, 50, area.offsetBy(dx: 20, dy: 20)), sharedWindow]), "pointer hides over another window of the same app")
 check(!shows([listed(9, 1, area.insetBy(dx: 50, dy: 50)), sharedWindow]), "pointer hides over Team Relay itself")
 check(shows([listed(9, 1, area, layer: 1000), sharedWindow]), "the pointer does not hide itself")
+
+// A voice: a tone goes through the codec, the connection and the player.
+func tone(_ count: Int, from start: Int) -> AVAudioPCMBuffer {
+    let sound = AVAudioPCMBuffer(pcmFormat: AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!, frameCapacity: AVAudioFrameCount(count))!
+    sound.frameLength = AVAudioFrameCount(count)
+    for index in 0..<count { sound.floatChannelData![0][index] = Float(sin(Double(start + index) * 2 * .pi * 440 / 48_000) * 0.4) }
+    return sound
+}
+let voiceEncoder = VoiceEncoder(from: AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!)!, voiceDecoder = VoiceDecoder()
+var spoken: [[Data]] = [], heard: [Float] = []
+for index in 0..<50 { spoken.append(voiceEncoder.encode(tone(2880, from: index * 2880))) }
+for packets in spoken { if let sound = voiceDecoder.decode(Voice.unpack(Voice.pack(packets))!) { heard += UnsafeBufferPointer(start: sound.floatChannelData![0], count: Int(sound.frameLength)) } }
+let second1 = heard.suffix(24_000), waves = zip(second1, second1.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
+check(abs(waves - 440) <= 2 && abs(heard.count - 72_000) < 1500, "a voice survives the codec (\(waves) Hz, \(spoken.joined().reduce(0) { $0 + $1.count } * 8 / 3000) kbit/s)")
+for bad in [Data([0]), Data([0, 0]), Data([0, 5, 1]), Data([255, 255, 1]), Data(repeating: 0, count: 9)] { check(Voice.unpack(bad) == nil, "rejects malformed sound") }
+_ = voiceDecoder.decode([Data(repeating: 255, count: 40)])
+check(voiceDecoder.decode(spoken[9]) != nil, "damaged sound does not stop what follows")
+
+// Over the local port that a share through the relay uses.
+var level = VoiceLevel(), peaks: [Float] = []
+for (loudness, times) in [(Float(0.05), 60), (0.9, 3), (0.05, 100), (0.002, 300)] { // Quiet speech, a shout, quiet speech, then a long pause.
+    for _ in 0..<times { var sound = (0..<4800).map { loudness * sin(Float($0) * 0.06) }; level.apply(to: &sound, count: 4800); peaks.append(sound.map(abs).max()!) }
+}
+check(peaks[59] > 0.45 && peaks[162] > 0.45, "quiet speech is made louder, also after a shout")
+check(peaks.max()! <= 1 && peaks.last! < 0.03, "a shout is not cut off, and a pause stays quiet")
+
+let host3 = ScreenHost(invite: try! ScreenInvite())
+var port3: UInt16 = 0, joined3 = false, speaking: Bool?, quiet: String?
+host3.onReady = { port3 = $0 }; host3.onJoined = { _ in joined3 = true }; host3.onVoiceFailed = { quiet = $0 }
+host3.start(); check(wait(10) { port3 > 0 }, "third share starts")
+let viewer3 = ScreenViewer(invite: host3.invite, relayPort: port3, volume: 0)
+viewer3.onVoice = { speaking = $0 }; viewer3.start(); check(wait(10) { joined3 }, "third viewer joins")
+host3.send(voice: spoken[0]); _ = wait(0.5) { speaking != nil }
+check(speaking == nil, "nothing is sent while the microphone is off")
+for packets in spoken.prefix(5) { host3.submitForTest(voice: packets) }
+check(wait(5) { speaking == true && viewer3.voice.ahead > 0.2 }, "a voice reaches the viewer and starts to play")
+host3.submitForTest(voice: [])
+check(wait(5) { speaking == false && viewer3.voice.ahead == 0 }, "the viewer knows when the microphone goes off")
+
+let host4 = ScreenHost(invite: try! ScreenInvite())
+var port4: UInt16 = 0, joined4 = false, oldEnd: Bool?, told: String?
+host4.onReady = { port4 = $0 }; host4.onJoined = { _ in joined4 = true }; host4.onVoiceFailed = { told = $0 }
+host4.start(); check(wait(10) { port4 > 0 }, "fourth share starts")
+let old = ScreenViewer(invite: host4.invite, relayPort: port4, hears: false)
+old.onEnd = { oldEnd = $0 }; old.start(); check(wait(10) { joined4 }, "an older viewer joins")
+host4.setMicrophone(true); host4.send(voice: spoken[0])
+check(wait(6) { told != nil } && oldEnd == nil, "an older viewer stays connected, and the sharing person is told")
+viewer3.stop(); old.stop()
+
+let voicePlayer = VoicePlayer(on: .main, volume: 0)
+for packets in spoken { voicePlayer.play(packets) } // Three seconds at once, as after a stall.
+check(voicePlayer.ahead < 0.5 && voicePlayer.skipped > 30, "after a stall the voice catches up")
+check(wait(3) { voicePlayer.ahead == 0 }, "the voice is played")
+voicePlayer.stop()
 print("all checks passed")

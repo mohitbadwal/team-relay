@@ -117,6 +117,7 @@ private struct GeneralSettings: View {
     @ObservedObject var model: AppModel
     @AppStorage("notifyAsks") private var asks = true
     @AppStorage("notifyAnswers") private var answers = true
+    @AppStorage("removeNoise") private var removeNoise = false
     @State private var login = SMAppService.mainApp.status == .enabled
     @State private var mayRecord = CGPreflightScreenCaptureAccess()
     var body: some View {
@@ -129,6 +130,12 @@ private struct GeneralSettings: View {
             }
             Toggle("When someone asks me", isOn: $asks)
             Toggle("When an answer arrives", isOn: $answers)
+            LabeledContent("Sounds") {
+                HStack {
+                    Button("Play for a request") { model.app.play("request") }
+                    Button("Play for a screen") { model.app.play("screen") }
+                }
+            }
         }
         Section {
             Toggle("Open at login", isOn: Binding(get: { login }, set: { on in
@@ -138,6 +145,7 @@ private struct GeneralSettings: View {
             LabeledContent { if !mayRecord { Link("Open System Settings", destination: recordingSettings) } else { Text("Allowed") } } label: {
                 Text("Screen Recording"); Text("Needed only to share your screen.")
             }
+            Toggle(isOn: $removeNoise) { Text("Remove background noise from my microphone"); Text("For noisy places. Uses more battery while you talk in a screen share.") }
         }
     }
 }
@@ -212,7 +220,7 @@ private struct ConnectionSettings: View {
             }
             if changing { ServerForm(model: model) { changing = false } }
             LabeledContent("Status", value: !model.running ? "Disconnected" : model.problem == nil ? "Connected" : "Can’t reach the server")
-            Toggle(isOn: Binding(get: { model.running }, set: { act($0 ? "start" : "stop") })) { Text("Receive requests"); Text("When off, teammates can’t reach you. You can still ask them.") }
+            Toggle(isOn: Binding(get: { model.running }, set: { act($0 ? "start" : "stop") })) { Text("Receive requests"); Text("When off, teammates can’t reach you, and you can’t ask them.") }
         }
         Section("Something not working?") {
             HStack {
@@ -265,6 +273,7 @@ private struct ServerForm: View {
 }
 
 let notificationSettings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "")")!
+let microphoneSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
 let recordingSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
 func agentName(_ runtime: String) -> String { ["claude-code": "Claude Code", "codex": "Codex"][runtime] ?? "Your agent" }
 func shortPath(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
@@ -274,6 +283,7 @@ func shortPath(_ path: String) -> String { (path as NSString).abbreviatingWithTi
 extension RelayApp {
     func take(_ info: [String: Any]) {
         self.info = info; enrolled = info["enrolled"] as? Bool ?? false
+        downSince = Date(); watchState() // After a change to the setup the connection starts again.
         model.set(\.agent, AgentInfo(info))
         model.set(\.runtimes, (info["runtimes"] as? [[String: String]] ?? []).filter { !($0["executable"] ?? "").isEmpty }.compactMap { $0["id"] })
     }
@@ -364,7 +374,10 @@ extension RelayApp {
     }
 
     func performService(_ action: String) {
-        call([action]) { result in if case .failure(let error) = result { self.showError(error.localizedDescription) }; self.refresh() }
+        call([action]) { result in
+            if case .failure(let error) = result { self.showError(error.localizedDescription) }
+            self.downSince = Date(); self.refresh() // It takes a moment to start.
+        }
     }
     func showReport(_ action: String, _ title: String) {
         model.report = Notice(title: title, detail: "Loading…")

@@ -1,5 +1,9 @@
 # Administrator flow
 
+With Docker, `./team-relay invite NAME`, `./team-relay people` and
+`./team-relay remove ID` on the server cover everyday work. This page has the
+details and the other commands.
+
 Team Relay uses separate credentials for separate authority:
 
 | Prefix | Purpose | Lifetime |

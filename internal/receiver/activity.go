@@ -81,15 +81,20 @@ func ReadActivity(stateDir string) ([]ActivityEntry, error) {
 	return slices.DeleteFunc(entries, func(entry ActivityEntry) bool { return entry.Removed }), err
 }
 
-func readActivityFile(path string) ([]ActivityEntry, error) {
-	entries := []ActivityEntry{}
+// readChangingFile reads while the receiver may write. A file replaced meanwhile
+// is refused, so read the new one, with the same checks.
+func readChangingFile(path string) ([]byte, error) {
 	data, err := privatefs.ReadFile(path)
-	// The app reads while the receiver writes the next step. A file replaced
-	// meanwhile is refused, so read the new one, with the same checks.
 	for try := 0; try < 5 && err != nil && !errors.Is(err, os.ErrNotExist); try++ {
 		time.Sleep(5 * time.Millisecond)
 		data, err = privatefs.ReadFile(path)
 	}
+	return data, err
+}
+
+func readActivityFile(path string) ([]ActivityEntry, error) {
+	entries := []ActivityEntry{}
+	data, err := readChangingFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return entries, nil
 	}

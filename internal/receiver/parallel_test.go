@@ -51,7 +51,7 @@ func newParallelReceiver(t *testing.T, mode relayruntime.PolicyMode, requests ..
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.pending, err = NewPendingStore(filepath.Join(t.TempDir(), "state", "pending.json")); err != nil {
+	if r.pending, err = NewPendingStore(filepath.Join(t.TempDir(), "state", "pending_requests.json")); err != nil {
 		t.Fatal(err)
 	}
 	r.service, err = NewService(ServiceConfig{
@@ -153,6 +153,9 @@ func TestSavedApprovalLetsASecondRequestRunBesideTheFirst(t *testing.T) {
 	}
 	r.arrive("third")
 	r.mustWait("third", "two requests are running")
+	if record, _ := r.pending.Get("third"); record.Saved != SavedApprovalQueued {
+		t.Fatalf("the person is not told that it starts by itself: %+v", record)
+	}
 
 	r.end("first")
 	r.end("second")
@@ -206,6 +209,54 @@ func TestNothingNewCanBeApprovedWhileAnyRequestRuns(t *testing.T) {
 	}
 	r.mustStart("stranger")
 	r.end("stranger")
+}
+
+func TestSavedApprovalDoesNotStartAnOldRequest(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("old", "conv_2", "alice"))
+	r.arrive("first")
+	if _, err := r.service.Approve(context.Background(), "first", ApprovalLevelTeammateAlways); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("first")
+	r.end("first")
+	notice := executionNotice(r.relay.payloads["old"], protocol.StatusAwaitingApproval)
+	notice.CreatedAt = time.Now().Add(-maxUnattendedAge - time.Second)
+	if err := r.service.handleEvent(peerRequestEvent(t, notice)); err != nil {
+		t.Fatal(err)
+	}
+	r.mustWait("old", "it is too old to start unattended")
+	if waiting, err := ReadPending(filepath.Dir(r.pending.path)); err != nil || len(waiting) != 1 || waiting[0].Saved != SavedApprovalTooOld {
+		t.Fatalf("waiting requests = %+v, %v", waiting, err)
+	}
+	if _, err := r.service.Approve(context.Background(), "old", ApprovalLevelAskAlways); err != nil {
+		t.Fatalf("the person cannot allow it: %v", err)
+	}
+	r.mustStart("old")
+	r.end("old")
+}
+
+func TestSavedApprovalStillStartsWhatWaitedForRoom(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("next", "conv_1", "alice"))
+	r.arrive("first")
+	if _, err := r.service.Approve(context.Background(), "first", ApprovalLevelTeammateAlways); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("first")
+	r.arrive("next")
+	r.mustWait("next", "the same conversation still runs")
+	// The run took longer than a new request may be old.
+	record, _ := r.pending.Get("next")
+	if record.Saved != SavedApprovalQueued {
+		t.Fatalf("not queued: %+v", record)
+	}
+	record.Notice.CreatedAt = time.Now().Add(-2 * maxUnattendedAge)
+	if err := r.pending.Upsert(record.Notice); err != nil {
+		t.Fatal(err)
+	}
+	r.end("first")
+	r.service.maybeAutoApprove(context.Background(), record.Notice)
+	r.mustStart("next")
+	r.end("next")
 }
 
 func TestReadOnlyRunBesideAnotherNeedsNoFolder(t *testing.T) {

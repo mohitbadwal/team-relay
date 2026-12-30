@@ -9,12 +9,20 @@ import UserNotifications
 final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     var item: NSStatusItem!
     var timer: Timer?
+    var stateWatch: FolderWatch?
+    var changeLook: DispatchWorkItem?, lastChange = Date.distantPast
+    var requestsSaved = "" // Which version of the file with the waiting requests was seen.
+    var lookAgain = false // Something changed during a look.
+    var missed = false // A look failed, so what changed is not known yet.
+    var peopleAsked = Date.distantPast, downSince = Date()
     var polling = false
     var running = false
     var busy = false
     var enrolled = false
     var pending: [[String: Any]] = []
     var seen = Set<String>()
+    var tone: NSSound? // Kept while it plays.
+    var toldEarly = Set<String>() // Announced while they could not be answered yet.
     var info: [String: Any] = [:]
     var setupBusy = false
     var menuTracking = false
@@ -29,7 +37,6 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var agents: [[String: Any]] = []
     var loadingPeople = false
     var afterPeople: [() -> Void] = []
-    var ticks = 0
     var markingRead = false
     var watched: (name: String, viaRelay: Bool)?
     var windowPicker: NSObject?
@@ -86,7 +93,46 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         buildMainWindow(); rebuildMenu()
         setUpNotifications()
         start(atLogin: atLogin)
-        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in self.refresh() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in self.refresh() }
+    }
+    // An answer that is open counts as read once someone is here to read it, and
+    // they may come from System Settings.
+    func applicationDidBecomeActive(_ notification: Notification) { refresh(); if model.loaded { checkNotifications() } }
+
+    // MARK: Hearing of changes
+
+    // The server pushes a request to the receiver, the receiver saves it in its
+    // folder, and macOS says that something there changed. So a request shows at
+    // once, and nothing runs while nothing happens.
+    func watchState() {
+        guard let folder = info["state_dir"] as? String, stateWatch?.path != folder || stateWatch?.gone == true else { return }
+        stateWatch = FolderWatch(folder) { [weak self] in self?.stateChanged() }
+    }
+    func stateChanged() {
+        // A request that came or went is worth a look at once. An agent at work also
+        // saves every step, so look at those only now and then.
+        let file = try? FileManager.default.attributesOfItem(atPath: (stateWatch?.path ?? "") + "/pending_requests.json")
+        let saved = "\(file?[.systemFileNumber] ?? "") \((file?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+        let atOnce = saved != requestsSaved; requestsSaved = saved
+        guard atOnce || changeLook == nil else { return }
+        changeLook?.cancel()
+        let look = DispatchWorkItem { self.changeLook = nil; self.lastChange = Date(); self.refresh() }
+        changeLook = look
+        DispatchQueue.main.asyncAfter(deadline: .now() + (atOnce ? 0.15 : max(0.15, (busy ? 3 : 1) - Date().timeIntervalSince(lastChange))), execute: look)
+    }
+    var windowSeen: Bool { mainWindow?.isVisible == true && mainWindow?.occlusionState.contains(.visible) == true }
+    // No file says that the receiver crashed, that its lock ended or who is online.
+    var nextLook: TimeInterval {
+        if stateWatch == nil || missed { return 4 }
+        if !running { return Date().timeIntervalSince(downSince) < 60 ? 4 : 30 }
+        if busy || model.activity.contains(where: { !$0.sent && $0.working }) { return 4 }
+        return windowSeen ? 30 : 60
+    }
+    func planLook() {
+        timer?.invalidate()
+        let next = Timer(timeInterval: nextLook, repeats: false) { [weak self] _ in self?.refresh() }
+        next.tolerance = next.timeInterval / 10
+        RunLoop.main.add(next, forMode: .common); timer = next
     }
 
     func start(atLogin: Bool) {
@@ -156,52 +202,53 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         // A removed disposable test bundle or uninstalled app must not remain
         // behind as a menu-bar poller with no working helper.
         if !FileManager.default.fileExists(atPath: helper) { NSApp.terminate(nil); return }
-        guard enrolled && !polling && !setupBusy else { return }
-        polling = true; ticks += 1
-        if ticks % 3 == 0, mainWindow?.isVisible == true { loadPeople(); checkNotifications() }
+        planLook()
+        guard enrolled && !setupBusy else { return }
+        guard !polling else { lookAgain = true; return }
+        polling = true; missed = false; watchState()
+        if windowSeen, Date().timeIntervalSince(peopleAsked) > 25 { loadPeople(); checkNotifications() }
         loadActivity() // Also with the window closed: it announces answers.
         call(["status"]) { result in
             defer { self.model.set(\.loaded, true) }
             guard case .success(let value) = result, let status = value as? [String: Any] else {
-                self.polling = false; self.running = false; self.rebuildMenu(); return
+                if self.running { self.downSince = Date() }
+                self.running = false; self.rebuildMenu(); self.looked(); return
             }
-            self.running = status["running"] as? Bool ?? false
+            let wasRunning = self.running; self.running = status["running"] as? Bool ?? false
+            if wasRunning && !self.running { self.downSince = Date() }
             self.syncModel()
-            if !self.running { self.polling = false; self.busy = false; self.pending = []; self.rebuildMenu(); return }
+            if !self.running { self.busy = false; self.pending = []; self.rebuildMenu(); self.looked(); return }
             self.call(["pending"]) { result in
-                self.polling = false
                 switch result {
                 case .success(let value):
-                    let wasBusy = self.busy; self.busy = false
-                    let records = (value as? [String: Any])?["requests"] as? [[String: Any]] ?? []
-                    let waiting = records.compactMap { $0["notice"] as? [String: Any] }.filter { $0["status"] as? String == "awaiting_approval" && self.model.decided[$0["request_id"] as? String ?? ""] == nil }
+                    // While an agent runs, requests can be seen but not answered.
+                    let value = value as? [String: Any] ?? [:], wasBusy = self.busy
+                    self.busy = value["busy"] as? Bool ?? false
+                    let waiting = (value["requests"] as? [[String: Any]] ?? []).compactMap { record in (record["notice"] as? [String: Any])?.merging(["saved_approval": record["saved_approval"] ?? ""]) { $1 } }.filter {
+                        $0["status"] as? String == "awaiting_approval" && self.model.decided[$0["request_id"] as? String ?? ""] == nil && (goDate($0["expires_at"] as? String ?? "") ?? .distantFuture) > Date()
+                    }
                     let gone = Set(self.pending.compactMap { $0["request_id"] as? String }).subtracting(waiting.compactMap { $0["request_id"] as? String })
                     if !gone.isEmpty, Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(gone)) }
                     self.pending = waiting; self.announceRequests()
-                    if wasBusy && self.model.choosing == nil { self.opened() } // It could not be read until now.
-                case .failure(let error):
-                    // The daemon intentionally locks sensitive approval reads
-                    // during execution; don't bypass that guard for the UI.
-                    self.busy = error.localizedDescription.contains("while a teammate runtime is active")
-                    // What was already waiting still is, except what now runs
-                    // under a saved approval or is too old to answer.
-                    if self.busy {
-                        let started = Set(self.model.activity.map(\.id))
-                        self.pending.removeAll { started.contains($0["request_id"] as? String ?? "") || (goDate($0["expires_at"] as? String ?? "") ?? .distantFuture) < Date() }
-                    }
+                    if wasBusy && !self.busy && self.model.choosing == nil { self.opened() } // It could not be read until now.
+                case .failure: self.missed = true // What was waiting still is.
                 }
-                self.rebuildMenu()
+                self.rebuildMenu(); self.looked()
             }
         }
+    }
+    private func looked() {
+        polling = false; planLook()
+        if lookAgain { lookAgain = false; refresh() }
     }
 
     func rebuildMenu() {
         syncModel()
         guard !menuTracking else { return }
-        let signature = "\(running)/\(busy)/\(pending.count)/\(enrolled)/\(screenHost != nil)/\(viewerWindow != nil ? watched?.name ?? "" : "")"
+        let signature = "\(running)/\(busy)/\(needingYou)/\(enrolled)/\(screenHost != nil)/\(viewerWindow != nil ? watched?.name ?? "" : "")"
         guard signature != menuSignature else { return }
         menuSignature = signature
-        item.button?.title = (pending.isEmpty ? "" : " \(pending.count)") + (screenHost != nil ? " Sharing" : viewerWindow != nil ? " Watching" : busy ? " Working" : "")
+        item.button?.title = (needingYou == 0 ? "" : " \(needingYou)") + (screenHost != nil ? " Sharing" : viewerWindow != nil ? " Watching" : busy ? " Working" : "")
         let menu = NSMenu()
         add(menu, "Open Team Relay", #selector(showMain))
         if let watched = watched, viewerWindow != nil { add(menu, "Show \(watched.name)’s screen", #selector(showWatched)) }
@@ -272,7 +319,7 @@ extension RelayApp {
         do { invite = try ScreenInvite() } catch { closeWindowPicker(); showError(error.localizedDescription); return }
         let name = agent["display_name"] as? String ?? "Teammate"
         let host = ScreenHost(invite: invite), overlay = PointerOverlay(name: name, color: Person.color(name), displayID: display, windowID: windowID)
-        let frame = SharingFrame(on: screen, isWindow: display == nil, windowID: windowID) { [weak self] in self?.stopSharing() }
+        let frame = SharingFrame(on: screen, isWindow: display == nil, windowID: windowID, microphone: { [weak self] in self?.toggleMicrophone() }) { [weak self] in self?.stopSharing() }
         var requestID: String?, joined = false, over = false
         let withdraw = { if let id = requestID, !joined { self.call(["cancel-request", id]) { _ in } } }
         host.onReady = { port in
@@ -298,6 +345,7 @@ extension RelayApp {
             frame.follow(place.map { CGRect(x: $0.minX, y: top - $0.maxY, width: $0.width, height: $0.height) })
         }
         host.onMoved = { if !over { outline($0?.onScreen) } }
+        host.onVoiceFailed = { reason in if !over { self.setMicrophone(false); self.tell("\(name) can’t hear you", reason) } }
         host.onEnd = { reason in
             over = true; overlay.close(); withdraw(); self.closeWindowPicker(); self.hostTunnel?.stop(); self.hostTunnel = nil
             frame.close(); self.sharingFrame = nil; self.model.sharing = nil; self.screenHost = nil; self.rebuildMenu()
@@ -305,6 +353,7 @@ extension RelayApp {
         }
         model.notice = nil; screenHost = host; sharingFrame = frame; model.sharing = Sharing(name: name, what: what); rebuildMenu()
         frame.show("Waiting for \(name) to join: \(what)")
+        if model.wantsMicrophone { setMicrophone(true) }
         if let id = windowID { // Shows a wrong choice before anyone sees it.
             var last: CGRect?
             let look = { let now = DesktopWindow.visibleFrame(of: id); if now != last { last = now; outline(now) } }
@@ -315,6 +364,26 @@ extension RelayApp {
         host.start()
         // The invitation expires at the relay after ten minutes too.
         DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak host] in if !joined { host?.stop() } }
+    }
+
+    // MARK: The microphone while sharing
+
+    @objc func toggleMicrophone() { setMicrophone(!(model.sharing?.microphone ?? false)) }
+    func setMicrophone(_ on: Bool) {
+        guard model.sharing != nil, let host = screenHost else { return }
+        if on { allowMicrophone { if $0, self.screenHost === host { self.showMicrophone(true) } } } else { showMicrophone(false) }
+    }
+    private func showMicrophone(_ on: Bool) {
+        model.sharing?.microphone = on; sharingFrame?.microphone = on; screenHost?.setMicrophone(on, removesNoise: UserDefaults.standard.bool(forKey: "removeNoise")); rebuildMenu()
+    }
+    // macOS asks once. Nothing listens until a teammate has joined.
+    func allowMicrophone(_ done: @escaping (Bool) -> Void) {
+        AVCaptureDevice.requestAccess(for: .audio) { allowed in
+            DispatchQueue.main.async {
+                if !allowed { self.tell("Allow Team Relay to use your microphone", "Turn it on in System Settings. Your screen is shared without sound until then.", link: microphoneSettings) }
+                done(allowed)
+            }
+        }
     }
 
     // Waits at the relay for a teammate on another network. Without it, sharing
@@ -389,6 +458,8 @@ extension RelayApp {
             window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(view); controls.wake()
             self.rebuildMenu()
         }
+        controls.onMute = { [weak viewer] in viewer?.mute($0) }
+        viewer.onVoice = { controls.speaking = $0; controls.wake() }
         viewer.onSample = { [weak viewer, weak view] sample in
             guard let view = view else { return }
             if let format = CMSampleBufferGetFormatDescription(sample) {
@@ -411,6 +482,10 @@ extension RelayApp {
 }
 
 extension RelayApp: NSWindowDelegate {
+    // Back in view: who is online may have changed meanwhile.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if windowSeen, Date().timeIntervalSince(peopleAsked) > 25 { refresh() }
+    }
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === viewerWindow, let viewer = screenViewer else { return }
         screenViewer = nil; viewerWindow = nil; watched = nil; viewer.stop()
@@ -418,6 +493,27 @@ extension RelayApp: NSWindowDelegate {
     }
     func windowDidMiniaturize(_ notification: Notification) { syncModel() }
     func windowDidDeminiaturize(_ notification: Notification) { syncModel() }
+}
+
+// macOS says when a file in the folder is written. This costs nothing in between.
+final class FolderWatch {
+    let path: String
+    private(set) var gone = false // Moved or removed, so watch the new one.
+    private let source: DispatchSourceFileSystemObject
+    init?(_ path: String, changed: @escaping () -> Void) {
+        let folder = open(path, O_EVTONLY)
+        guard folder >= 0 else { return nil }
+        self.path = path
+        source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: [.write, .delete, .rename], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            if !self.source.data.isDisjoint(with: [.delete, .rename]) { self.gone = true }
+            changed()
+        }
+        source.setCancelHandler { close(folder) }
+        source.resume()
+    }
+    deinit { source.cancel() }
 }
 
 // The app icon's two pointers. A template, so macOS colours it for the menu bar.

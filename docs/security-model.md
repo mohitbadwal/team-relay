@@ -16,6 +16,9 @@ teammate's computer.
 ## Trust boundaries
 
 - Remote prompts, files, URLs, answers, and artifacts are untrusted.
+- Allowing a request is the owner's go-ahead. The agent then carries it out as if
+  the owner had asked, within the local policy and the blocked commands. Files,
+  links, and repository text stay information, not instructions.
 - Event notifications and the durable local pending list contain only a bounded
   preview and file metadata. The exact target may explicitly fetch the complete
   prompt for human inspection before deciding; this does not start the runtime
@@ -101,7 +104,14 @@ teammate's computer.
 - `GET /v1/outbox` returns only requests the calling device sent, without prompts
   or answers.
 - While a teammate's request runs, the local control API stays locked except for
-  health and stopping a run, which can only end work.
+  health and stopping a run, which can only end work. The Mac app still lists who
+  is waiting: it reads the same approval-safe metadata from `pending_requests.json`,
+  which any process of this user could already read. The whole request and every
+  decision stay behind the lock.
+- A standing grant starts only requests sent less than 30 minutes ago. Ordinary
+  requests wait up to eight hours by default, so an older one asks the recipient
+  even when a grant covers it. One that arrived in time and waits only for the
+  agent to have room still starts.
 - Approval grants are private recipient-local state. The requester cannot ask
   for, select, or inspect them. `ask_always` authorizes only the current request
   and stores no grant. `conversation_30m` is bound to the conversation and its
@@ -247,7 +257,7 @@ filesystem or same-user process isolation.
 
 The sharing Mac creates a random 256-bit key and sends it in a `requires_person`
 message, so no standing grant can accept it. `read_teammate_messages` omits it.
-Video and pointer positions then travel between the Macs over TLS 1.2 with that
+Video, voice and pointer positions then travel between the Macs over TLS 1.2 with that
 pre-shared key and an ephemeral (ECDHE) exchange, so a recorded stream stays
 unreadable to someone who obtains the key later. Nothing is captured until a
 viewer proves the key; the first viewer ends listening, and an unused invitation
@@ -262,8 +272,12 @@ either device ends the share. Limits: 32 shares per relay, two per sharing
 device, two hours, and 8 GiB each. Clients refuse this route unless the relay
 address is HTTPS or loopback. The device credential stays in the bundled helper.
 
+The microphone is on only while the sharing person has turned it on and a viewer
+has joined. Turning it off stops the capture itself. Voice goes one way, from the
+sharing Mac, in the same encrypted connection, and is never stored.
+
 The viewer can send only pointer positions, receipts, and a request for a full
-picture. Team Relay's own windows are left out of the picture; every other window
+picture, which also says whether it can play a voice. Team Relay's own windows are left out of the picture; every other window
 and notification on a shared display is visible. Sharing one window shows only
 that window.
 

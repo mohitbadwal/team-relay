@@ -16,10 +16,10 @@ struct Person: Identifiable, Equatable {
         return NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
     }
 }
-struct Sharing: Equatable { var name: String, what: String, joined = false, viaRelay = false }
+struct Sharing: Equatable { var name: String, what: String, joined = false, viaRelay = false, microphone = false }
 struct Watching: Equatable { var name: String, minimized: Bool, viaRelay: Bool }
 struct Incoming: Identifiable, Equatable {
-    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String
+    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String, sent: Date?, saved: String
     private let details: [[String]]
     var facts: [(String, String)] { details.map { ($0[0], $0[1]) } }
     init(_ notice: [String: Any]) {
@@ -28,7 +28,9 @@ struct Incoming: Identifiable, Equatable {
         let modes = (notice["requested_access"] as? [[String: Any]] ?? []).map { $0["mode"] as? String }
         readsOnly = !modes.isEmpty && modes.allSatisfy { $0 == "read_only" }
         let context = RequestDetails(notice["context"]); about = context.short; project = context.project; details = context.facts
+        sent = goDate(notice["created_at"] as? String ?? ""); saved = notice["saved_approval"] as? String ?? ""
     }
+    var queued: Bool { saved == "queued" } // A saved approval starts it once the agent has room.
 }
 // The whole request, which the notice only previews.
 struct Proposal: Equatable {
@@ -75,6 +77,7 @@ struct RequestDetails {
 }
 // Go writes nanoseconds, which the formatter does not accept.
 func goDate(_ text: String) -> Date? { ISO8601DateFormatter().date(from: text.replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression)) }
+func clock(_ date: Date) -> String { Calendar.current.isDateInToday(date) ? date.formatted(date: .omitted, time: .shortened) : date.formatted(.dateTime.day().month(.abbreviated).hour().minute()) }
 struct Activity: Identifiable, Equatable {
     let sent: Bool, unread: Bool, forPerson: Bool, about: String
     // The requester here is the person on the other side: who asked, or who was asked.
@@ -145,6 +148,7 @@ final class AppModel: ObservableObject {
     @Published var problem: String?  // Why teammates could not be listed.
     @Published var connecting: Connecting?
     @Published var sharing: Sharing?
+    @AppStorage("shareMicrophone") var wantsMicrophone = false
     @Published var watching: Watching?
     @Published var incoming: [Incoming] = []
     @Published var choosing: Person?
@@ -259,14 +263,19 @@ private struct Sidebar: View {
     @ObservedObject var model: AppModel
     private var working: [Activity] { model.activity.filter(\.working) }
     private var waiting: [Activity] { model.activity.filter { $0.finished == nil && !$0.working } }
+    private var needsYou: [Incoming] { model.incoming.filter { !$0.queued } }
+    private var queued: [Incoming] { model.incoming.filter { $0.queued } }
     private var earlier: [Activity] { model.activity.filter { $0.finished != nil } }
     var body: some View {
         // A row that moves to another section leaves the list for a moment. What
         // is open must stay open then, so only a real choice counts.
         List(selection: Binding(get: { model.place }, set: { if let place = $0 { model.place = place } })) {
-            if !model.incoming.isEmpty { Section("Needs you") { ForEach(model.incoming) { row(.request($0.id), $0.name, $0.isScreen ? "Wants to show you a screen" : $0.title, $0.name + ($0.about.isEmpty ? "" : ", " + $0.about)) } } }
+            if !needsYou.isEmpty { Section("Needs you") { ForEach(needsYou) { row(.request($0.id), $0.name, $0.isScreen ? "Wants to show you a screen" : $0.title, $0.name + ($0.about.isEmpty ? "" : ", " + $0.about)) } } }
             if !working.isEmpty { Section("Working now") { ForEach(working) { row(.request($0.id), $0.requester, $0.title, $0.sent ? "\($0.requester)’s agent, for you" : "Your agent, for \($0.requester)", spins: true) } } }
-            if !waiting.isEmpty { Section("Waiting") { ForEach(waiting) { row(.request($0.id), $0.requester, $0.title, "For \($0.requester) to \($0.forPerson ? "answer" : "allow it")") } } }
+            if !waiting.isEmpty || !queued.isEmpty { Section("Waiting") {
+                ForEach(queued) { row(.request($0.id), $0.name, $0.title, "\($0.name), starts by itself") }
+                ForEach(waiting) { row(.request($0.id), $0.requester, $0.title, "For \($0.requester) to \($0.forPerson ? "answer" : "allow it")") }
+            } }
             Section("People") {
                 if model.people.isEmpty { Text(model.peopleLoaded ? "Nobody else yet" : "Looking for your teammates…").foregroundStyle(.secondary) }
                 ForEach(model.people) { PersonRow(model: model, person: $0).tag(Place.person($0.id)) }
@@ -305,7 +314,7 @@ private struct Sidebar: View {
         VStack(alignment: .leading, spacing: 8) {
             Divider()
             if let sharing = model.sharing {
-                line(sharing.joined ? "\(sharing.name) can see" : "Waiting for \(sharing.name)", sharing.what + (sharing.viaRelay ? ", via relay" : "")) { Button(sharing.joined ? "Stop" : "Cancel") { model.app.stopSharing() } }
+                line(sharing.joined ? "\(sharing.name) can see" : "Waiting for \(sharing.name)", sharing.what + (sharing.microphone ? ", with your voice" : "") + (sharing.viaRelay ? ", via relay" : "")) { Button(sharing.joined ? "Stop" : "Cancel") { model.app.stopSharing() } }
             }
             if let watching = model.watching {
                 line("\(watching.name)’s screen", (watching.minimized ? "Minimized, still live" : "Open") + (watching.viaRelay ? ", via relay" : "")) { Button("Show") { model.app.showWatched() } }
@@ -440,7 +449,7 @@ private struct ApprovePane: View {
     }
 
     var body: some View {
-        Pane(title: item.title, detail: item.forPerson ? "\(item.name) sent this to you" : "\(item.name) wants to ask your agent") {
+        Pane(title: item.title, detail: (item.forPerson ? "\(item.name) sent this to you" : "\(item.name) wants to ask your agent") + (item.sent.map { ", " + clock($0) } ?? "")) {
             Quote(text: proposal?.prompt ?? item.preview + (item.preview.utf8.count < 240 ? "" : "…"), person: item.name)
             // The preview is cut short, so nobody may allow it unread.
             if proposal == nil && !model.busy {
@@ -452,6 +461,7 @@ private struct ApprovePane: View {
                 } else { ProgressView("Loading the whole request…").controlSize(.small) }
             }
             Facts(facts: item.facts + [("Files", (proposal?.files ?? []).joined(separator: "\n")), ("Asks for", (proposal?.access ?? []).joined(separator: "\n"))])
+            if item.saved == "too_old" { Text("Your saved approval only starts requests less than 30 minutes old, so please choose.").fixedSize(horizontal: false, vertical: true) }
             if replying {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Your reply").fontWeight(.semibold)
@@ -483,7 +493,7 @@ private struct ApprovePane: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 10) {
-                if model.busy { AfterThisRun() } else if !replying { summary.fixedSize(horizontal: false, vertical: true) }
+                if item.queued { Text("You allowed \(item.name) before, so this starts by itself when your agent has finished its current work.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } else if model.busy { AfterThisRun() } else if !replying { summary.fixedSize(horizontal: false, vertical: true) }
                 HStack {
                     Button("Decline") { model.app.decline(item.id) }.disabled(model.busy)
                     Button(replying ? "Let my agent answer" : "Reply myself") { replying.toggle() }
@@ -617,9 +627,8 @@ private struct ActivityPane: View {
     @State private var copied = false
     @State private var ending = false
     private var resumable: Bool { item.runtime == "claude-code" && !item.session.isEmpty && item.finished != nil }
-    private var time: String { Calendar.current.isDateInToday(item.started) ? item.started.formatted(date: .omitted, time: .shortened) : item.started.formatted(.dateTime.day().month(.abbreviated).hour().minute()) }
     var body: some View {
-        Pane(title: item.title, detail: (item.sent ? "You asked \(item.requester), " : "\(item.requester) asked, ") + time) {
+        Pane(title: item.title, detail: (item.sent ? "You asked \(item.requester), " : "\(item.requester) asked, ") + clock(item.started)) {
             if let asked = model.proposals[item.id]?.prompt { Quote(text: asked, person: item.requester) }
             HStack(spacing: 7) { if item.working { ProgressView().controlSize(.small) }; Text(item.summary).fontWeight(.semibold) }
             Facts(facts: [("About", item.about)] + (item.sent || item.folder.isEmpty ? [] : [("Folder", shortPath(item.folder)), ("Access", item.policy == "read_only" ? "Read-only" : "Could change files and run commands")]))
@@ -675,6 +684,8 @@ private struct PersonPane: View {
                 HStack {
                     Button("Cancel") { model.choosing = nil }.keyboardShortcut(.cancelAction)
                     Spacer()
+                    Toggle("Share my microphone", isOn: $model.wantsMicrophone).toggleStyle(.checkbox).padding(.trailing, 8)
+                        .help("\(person.name) hears you once they join. You can turn it off at any time.")
                     Button("Show to \(person.name)") { if let choice = model.choices?.first(where: { $0.id == chosen }) { model.app.share(choice, with: person) } }
                         .buttonStyle(.borderedProminent).disabled(!(model.choices ?? []).contains { $0.id == chosen })
                 }
@@ -764,6 +775,9 @@ final class WatchModel: ObservableObject {
     @Published var percent = 100
     @Published var follow = false
     @Published var canFollow = false // Older versions do not send their pointer.
+    @Published var speaking = false // Their microphone is on.
+    @Published var muted = false { didSet { onMute(muted) } }
+    var onMute: (Bool) -> Void = { _ in }
     @Published var visible = true
     let name: String
     weak var view: ScreenView?
@@ -797,6 +811,10 @@ struct WatchControls: View {
             Button { model.view?.zoomToFit(nil) } label: { Text(model.percent == 100 ? "Fit" : "\(model.percent)%").monospacedDigit().frame(width: 52, height: 28).contentShape(Rectangle()) }
                 .help("Show the whole screen").accessibilityLabel("Zoom \(model.percent) percent. Show the whole screen")
             tool("plus", "Zoom in") { model.view?.zoomIn(nil) }.disabled(model.percent >= Int(PictureZoom.range.upperBound * 100))
+            if model.speaking {
+                Divider().frame(height: 18).padding(.horizontal, 4)
+                tool(model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", model.muted ? "Hear \(model.name)" : "Mute \(model.name)") { model.muted.toggle() }
+            }
             if model.canFollow {
                 Divider().frame(height: 18).padding(.horizontal, 4)
                 Button { model.view?.follow.toggle() } label: {
@@ -823,17 +841,23 @@ struct WatchControls: View {
 // as long as they can see it.
 final class SharingFrame {
     private let outline: NSPanel, bar: NSPanel, host: NSHostingView<Bar>
-    private let stop: () -> Void
+    private let stop: () -> Void, toggle: () -> Void
+    private var text = ""
+    var microphone = false { didSet { if microphone != oldValue { show(text) } } }
     private let screen: NSScreen, isWindow: Bool
     private let displayID: CGDirectDisplayID, windowID: CGWindowID?
     private var place: CGRect?, observers: [(NotificationCenter, NSObjectProtocol)] = []
     static let blue = NSColor(srgbRed: 0.05, green: 0.38, blue: 0.80, alpha: 1)
 
     struct Bar: View {
-        let text: String, stop: () -> Void
+        let text: String, microphone: Bool, toggle: () -> Void, stop: () -> Void
         var body: some View {
             HStack(spacing: 10) {
                 Text(text).fontWeight(.medium).foregroundStyle(.white).lineLimit(1).frame(maxWidth: 420)
+                Button(action: toggle) {
+                    Label(microphone ? "Mic on" : "Mic off", systemImage: microphone ? "mic.fill" : "mic.slash.fill").fontWeight(.semibold).foregroundStyle(microphone ? Color(nsColor: SharingFrame.blue) : .white)
+                        .padding(.horizontal, 10).padding(.vertical, 4).background(microphone ? Color.white : .white.opacity(0.18), in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(microphone ? "Turn your microphone off" : "Turn your microphone on").accessibilityLabel(microphone ? "Turn your microphone off" : "Turn your microphone on")
                 Button(action: stop) { Text("Stop").fontWeight(.semibold).foregroundStyle(Color(red: 0.75, green: 0.16, blue: 0.14)).padding(.horizontal, 12).padding(.vertical, 4).background(.white, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityLabel("Stop sharing")
             }
@@ -849,8 +873,8 @@ final class SharingFrame {
         }
     }
 
-    init(on screen: NSScreen, isWindow: Bool, windowID: CGWindowID?, stop: @escaping () -> Void) {
-        self.screen = screen; self.isWindow = isWindow; self.stop = stop; self.windowID = windowID; displayID = screen.displayID
+    init(on screen: NSScreen, isWindow: Bool, windowID: CGWindowID?, microphone toggle: @escaping () -> Void, stop: @escaping () -> Void) {
+        self.screen = screen; self.isWindow = isWindow; self.stop = stop; self.toggle = toggle; self.windowID = windowID; displayID = screen.displayID
         func panel() -> NSPanel {
             let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.isReleasedWhenClosed = false; panel.isOpaque = false; panel.backgroundColor = .clear; panel.hidesOnDeactivate = false
@@ -861,7 +885,7 @@ final class SharingFrame {
         outline = panel(); outline.ignoresMouseEvents = true; outline.hasShadow = false
         let view = Outline(); view.radius = isWindow ? 14 : 0; outline.contentView = view
         bar = panel(); bar.title = "Team Relay screen share"; bar.isMovableByWindowBackground = true
-        host = NSHostingView(rootView: Bar(text: "", stop: stop)); bar.contentView = host
+        host = NSHostingView(rootView: Bar(text: "", microphone: false, toggle: toggle, stop: stop)); bar.contentView = host
         func watch(_ center: NotificationCenter, _ name: Notification.Name, _ act: @escaping (SharingFrame) -> Void) {
             observers.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in if let self = self { act(self) } }))
         }
@@ -878,7 +902,8 @@ final class SharingFrame {
     }
 
     func show(_ text: String) {
-        host.rootView = Bar(text: text, stop: stop)
+        self.text = text
+        host.rootView = Bar(text: text, microphone: microphone, toggle: toggle, stop: stop)
         bar.setContentSize(host.fittingSize)
         if !isWindow { outline.setFrame(screen.frame, display: true); outline.orderFrontRegardless() }
         if !bar.isVisible { rest() }
@@ -1004,7 +1029,7 @@ extension RelayApp {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Team Relay"; window.isReleasedWhenClosed = false; window.contentMinSize = NSSize(width: 740, height: 460)
         window.contentView = NSHostingView(rootView: MainView(model: model))
-        window.center(); window.setFrameAutosaveName("window"); mainWindow = window
+        window.center(); window.setFrameAutosaveName("window"); mainWindow = window; window.delegate = self
     }
 
     @objc func showMain() {
@@ -1020,18 +1045,19 @@ extension RelayApp {
         window.makeKeyAndOrderFront(nil)
     }
 
+    var needingYou: Int { model.incoming.filter { !$0.queued }.count }
     func syncModel() {
         model.set(\.enrolled, enrolled); model.set(\.running, running); model.set(\.busy, busy)
         model.set(\.incoming, pending.map(Incoming.init))
         if model.place == nil, let first = model.incoming.first.map({ Place.request($0.id) }) ?? model.people.first.map({ Place.person($0.id) }) { model.place = first }
         if let window = viewerWindow, let watched = watched { model.set(\.watching, Watching(name: watched.name, minimized: window.isMiniaturized, viaRelay: watched.viaRelay)) } else { model.set(\.watching, nil) }
-        NSApp.dockTile.badgeLabel = pending.isEmpty ? nil : "\(pending.count)"
+        NSApp.dockTile.badgeLabel = needingYou == 0 ? nil : "\(needingYou)"
     }
 
     func loadPeople(then done: @escaping () -> Void = {}) {
         afterPeople.append(done)
         guard enrolled, !loadingPeople else { return }
-        loadingPeople = true
+        loadingPeople = true; peopleAsked = Date()
         call(["teammates"]) { result in
             self.loadingPeople = false
             defer { let waiting = self.afterPeople; self.afterPeople = []; waiting.forEach { $0() } }
@@ -1051,7 +1077,7 @@ extension RelayApp {
 
     func loadActivity() {
         call(["activity"]) { result in
-            guard case .success(let value) = result else { return }
+            guard case .success(let value) = result else { self.missed = true; self.planLook(); return }
             self.model.set(\.activity, ((value as? [String: Any])?["entries"] as? [[String: Any]] ?? []).compactMap(Activity.init))
             for item in self.model.activity where self.model.decided[item.id] != nil { self.model.decided[item.id] = nil }
             self.readOpen(); self.announceAnswers()
@@ -1129,8 +1155,14 @@ extension RelayApp {
 
     // One request at a time, so that each notification opens its own.
     func announceRequests() {
-        for item in pending.map(Incoming.init) where seen.insert(item.id).inserted && wants("notifyAsks") {
-            tellPerson(item.id, item.isScreen ? "\(item.name) wants to show you a screen" : item.forPerson ? "\(item.name) sent you a message" : "\(item.name) is asking your agent", item.isScreen ? "Join to see it" : item.title, kind: item.isScreen ? "screen" : "request")
+        for item in pending.map(Incoming.init) where !item.queued {
+            let new = seen.insert(item.id).inserted, kind = item.isScreen ? "screen" : "request"
+            guard wants("notifyAsks") else { continue }
+            if new {
+                if busy { toldEarly.insert(item.id) }
+                tellPerson(item.id, item.isScreen ? "\(item.name) wants to show you a screen" : item.forPerson ? "\(item.name) sent you a message" : "\(item.name) is asking your agent",
+                    (item.isScreen ? "" : item.title + "\n") + (busy ? "You can answer when your agent finishes its current work." : item.isScreen ? "Join to see it" : ""), kind: kind, canAnswer: !busy)
+            } else if !busy && toldEarly.remove(item.id) != nil { tellPerson(item.id, "You can answer \(item.name) now", item.title, kind: kind) }
         }
     }
     func announceAnswers() {
@@ -1141,19 +1173,28 @@ extension RelayApp {
         guard wants("notifyAnswers") else { return }
         tellPerson(fresh[0].id, fresh.count == 1 ? fresh[0].headline : "\(fresh.count) of your requests finished", fresh.count == 1 ? fresh[0].title : "Open Team Relay to read them", kind: "answer")
     }
-    private func tellPerson(_ id: String, _ title: String, _ body: String, kind: String) {
+    private func tellPerson(_ id: String, _ title: String, _ body: String, kind: String, canAnswer: Bool = true) {
         guard Bundle.main.bundleIdentifier != nil, !inFront(id) else { return }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized else {
                 // Someone may be waiting, so never stay silent. The menu bar shows the count.
-                DispatchQueue.main.async { NSSound(named: "Glass")?.play(); NSApp.requestUserAttention(.informationalRequest) }
+                DispatchQueue.main.async { self.play(kind); NSApp.requestUserAttention(.informationalRequest) }
                 return
             }
             let content = UNMutableNotificationContent()
-            content.title = title; content.body = body; content.sound = .default; content.categoryIdentifier = kind
+            content.title = title; content.body = body; content.categoryIdentifier = canAnswer ? kind : "" // No buttons that would be refused.
+            // macOS plays the tone, so that Focus and the volume of alerts apply.
+            content.sound = self.toneFile(kind) == nil ? .default : UNNotificationSound(named: UNNotificationSoundName("\(kind).caf"))
             center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
         }
+    }
+    // One tone for a request, two for a screen, where someone waits.
+    private func toneFile(_ kind: String) -> URL? { Bundle.main.url(forResource: kind, withExtension: "caf") }
+    func play(_ kind: String) {
+        tone?.stop()
+        tone = toneFile(kind).flatMap { NSSound(contentsOf: $0, byReference: true) } ?? NSSound(named: "Glass")
+        tone?.play()
     }
     func setUpNotifications() {
         guard Bundle.main.bundleIdentifier != nil else { return }
@@ -1197,6 +1238,7 @@ extension RelayApp {
     func decide(_ id: String, _ action: [String], input: [String: Any]? = nil) {
         guard let item = model.incoming.first(where: { $0.id == id }), let index = pending.firstIndex(where: { $0["request_id"] as? String == id }) else { return }
         let notice = pending.remove(at: index)
+        tone?.stop()
         model.decided[id] = item; rebuildMenu()
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id]) }
         call(action, input: input) { result in
@@ -1206,7 +1248,7 @@ extension RelayApp {
                 self.model.decided[id] = nil; self.rebuildMenu(); self.showError(error.localizedDescription)
             } else { self.model.drafts[id] = nil }
             self.refresh(); self.loadActivity()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.model.decided[id] = nil }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { if self.model.decided.removeValue(forKey: id) != nil { self.refresh() } }
         }
     }
 
