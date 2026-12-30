@@ -247,7 +247,7 @@ filesystem or same-user process isolation.
 
 The sharing Mac creates a random 256-bit key and sends it in a `requires_person`
 message, so no standing grant can accept it. `read_teammate_messages` omits it.
-Video and pointer positions then travel between the Macs over TLS 1.2 with that
+Video, voice and pointer positions then travel between the Macs over TLS 1.2 with that
 pre-shared key and an ephemeral (ECDHE) exchange, so a recorded stream stays
 unreadable to someone who obtains the key later. Nothing is captured until a
 viewer proves the key; the first viewer ends listening, and an unused invitation
@@ -262,8 +262,12 @@ either device ends the share. Limits: 32 shares per relay, two per sharing
 device, two hours, and 8 GiB each. Clients refuse this route unless the relay
 address is HTTPS or loopback. The device credential stays in the bundled helper.
 
+The microphone is on only while the sharing person has turned it on and a viewer
+has joined. Turning it off stops the capture itself. Voice goes one way, from the
+sharing Mac, in the same encrypted connection, and is never stored.
+
 The viewer can send only pointer positions, receipts, and a request for a full
-picture. Team Relay's own windows are left out of the picture; every other window
+picture, which also says whether it can play a voice. Team Relay's own windows are left out of the picture; every other window
 and notification on a shared display is visible. Sharing one window shows only
 that window.
 

@@ -458,12 +458,19 @@ it. Your pointer is in the picture; theirs is drawn on your screen with their
 name, and hides while another window covers that spot. They can point, not click
 or type.
 
+To talk while you share, tick **Share my microphone** before you click **Show**,
+or click **Mic off** in the blue bar at any time; the app remembers your choice.
+They hear you once they join, about a fifth of a second late, and can mute you.
+You do not hear them. macOS removes background noise; for more, choose **Voice
+Isolation** under Mic Mode in the menu bar while the microphone is on. With the
+microphone off, nothing listens.
+
 While watching, pinch or press **+** and **-** to zoom, scroll to move around and
 press **0** to see everything. **Follow** keeps their pointer in view. If you
 minimize the window, click **Show** in the Team Relay window, or its Dock or
 menu-bar icon, to get it back.
 
-Both people need this version of the app. On the same network, video goes
+Both people need this version of the app. On the same network, video and voice go
 directly between the Macs. Otherwise the app falls back to the relay after a few
 seconds, and the window says **via relay**. That needs an updated relay with an
 HTTPS address both Macs can reach; the app refuses this route over plain HTTP. A
@@ -472,10 +479,10 @@ the `Upgrade` and `Connection` headers forwarded). A share through the relay use
 up to 8 Mbit/s in and out of the server, usually much less, and ends after two
 hours or 8 GiB.
 
-There is one viewer per share and no audio. macOS asks once for Screen Recording
-on the sharing Mac and Local Network on both. The installer signs the app with a
-certificate it makes once and keeps on your Mac, so that Screen Recording stays
-allowed after an update.
+There is one viewer per share, and sound from apps is not shared. macOS asks once
+for Screen Recording on the sharing Mac, Local Network on both, and Microphone when
+you first turn it on. The installer signs the app with a certificate it makes once
+and keeps on your Mac, so that these stay allowed after an update.
 
 ## Receiver permission profiles
 

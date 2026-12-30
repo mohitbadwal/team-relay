@@ -5,7 +5,7 @@ import ScreenCaptureKit
 import VideoToolbox
 
 // Live view of one display or window between two Macs. The relay delivers the
-// invitation. Video and pointer positions go directly between Macs on the same
+// invitation. Video, voice and pointer positions go directly between Macs on the same
 // network, or else through the relay, inside the same TLS connection between
 // the Macs, authenticated by the one-use key in that invitation. The
 // viewer can point but has no message that could click, type or read files.
@@ -94,7 +94,11 @@ enum PointerNote {
 
 // One type byte, a four-byte length, then the body.
 final class ScreenLink {
-    enum Kind: UInt8 { case format = 1, frame, pointer, needKeyframe, received }
+    enum Kind: UInt8 { case format = 1, frame, pointer, needKeyframe, received, voice }
+    // Sent with needKeyframe by a viewer that can play a voice. An older sharing
+    // Mac ignores it, and an older viewer, which would hang up on a voice, never
+    // sends it.
+    static let hears = Data([1])
     let connection: NWConnection
     let limit: Int
     init(_ connection: NWConnection, limit: Int) { self.connection = connection; self.limit = limit }
@@ -189,6 +193,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     // The placement is nil for a display, and for a window that is not on screen.
     var onPointer: (PointerUpdate, WindowPlacement?) -> Void = { _, _ in }
     var onMoved: (WindowPlacement?) -> Void = { _ in }
+    var onVoiceFailed: (String) -> Void = { _ in } // The microphone is off then.
     var onEnd: (String?) -> Void = { _ in }
 
     private let queue = DispatchQueue(label: "io.teamrelay.screen.host", qos: .userInteractive)
@@ -213,6 +218,8 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     private var waiting: CVPixelBuffer?
     private var forceKeyframe = true
     private var ended = false
+    private var microphone: Microphone?
+    private var wantsVoice = false, viewerHears = false
 
     init(invite: ScreenInvite) { self.invite = invite }
 
@@ -255,6 +262,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.link?.receive { [weak self] kind, body in self?.received(kind, body) ?? false }
                 let throughRelay = Self.isLoopback(connection.endpoint)
                 self.pace = BitratePace(throughRelay: throughRelay)
+                self.checkViewerHears()
                 DispatchQueue.main.async { self.onJoined(throughRelay) }
             case .ready: if self.link?.connection !== connection { connection.cancel() }
             case .failed, .cancelled, .waiting:
@@ -275,12 +283,40 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
         case .pointer:
             guard let update = PointerUpdate(body) else { return false }
             pointer = update; reportPointer()
-        case .needKeyframe: forceKeyframe = true
+        case .needKeyframe:
+            forceKeyframe = true
+            if body == ScreenLink.hears { viewerHears = true; updateVoice() }
         case .received: delivered()
         default: return false
         }
         return true
     }
+
+    // The microphone listens only while it is wanted and someone can hear it.
+    func setMicrophone(_ on: Bool) { queue.async { self.wantsVoice = on; self.updateVoice(); self.checkViewerHears() } }
+    // A viewer says so right after joining. An older one never does.
+    private func checkViewerHears() {
+        queue.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self = self, self.link != nil, self.wantsVoice, !self.viewerHears, !self.ended else { return }
+            self.wantsVoice = false
+            DispatchQueue.main.async { self.onVoiceFailed("Their Team Relay needs an update first.") }
+        }
+    }
+    private func updateVoice() {
+        let listens = wantsVoice && viewerHears && !ended
+        guard listens != (microphone != nil) else { return }
+        guard listens else { microphone?.stop(); microphone = nil; link?.send(.voice); return } // Empty: nothing more to play.
+        microphone = Microphone(onPackets: { [weak self] in self?.send(voice: $0) }, onFailure: { [weak self] reason in
+            self?.queue.async {
+                guard let self = self, self.microphone != nil else { return }
+                self.wantsVoice = false; self.updateVoice()
+                DispatchQueue.main.async { self.onVoiceFailed(reason) }
+            }
+        })
+    }
+    func send(voice packets: [Data]) { queue.async { if self.wantsVoice { self.submit(voice: packets) } } }
+    func submitForTest(voice packets: [Data]) { queue.async { self.submit(voice: packets) } }
+    private func submit(voice packets: [Data]) { if viewerHears && !ended { link?.send(.voice, Voice.pack(packets)) } }
 
     private func reportPointer() {
         guard let pointer = pointer else { return }
@@ -478,6 +514,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     private func finish(_ reason: String?) {
         guard !ended else { return }
         ended = true
+        microphone?.stop(); microphone = nil
         listener?.cancel(); listener = nil
         handshakes.forEach { $0.cancel() }; handshakes = []
         link?.connection.cancel(); link = nil
@@ -493,17 +530,21 @@ final class ScreenViewer {
     var onJoined: () -> Void = {}
     var onSample: (CMSampleBuffer) -> Void = { _ in }
     var onTheirPointer: (PointerUpdate) -> Void = { _ in }
+    var onVoice: (_ speaking: Bool) -> Void = { _ in } // Their microphone went on or off.
     var onEnd: (_ joined: Bool) -> Void = { _ in }
 
     private let queue = DispatchQueue(label: "io.teamrelay.screen.viewer", qos: .userInteractive)
     private let link: ScreenLink
     private var format: CMVideoFormatDescription?
     private var joined = false, ended = false
+    private var speaking = false, muted = false
+    private(set) lazy var voice = VoicePlayer(on: queue, volume: volume)
 
-    private let patience: Double
+    private let patience: Double, volume: Float, hears: Bool
 
     // Directly on this network, or through the relay helper's local port.
-    init(invite: ScreenInvite, relayPort: UInt16? = nil) {
+    init(invite: ScreenInvite, relayPort: UInt16? = nil, volume: Float = 1, hears: Bool = true) {
+        self.volume = volume; self.hears = hears
         let direct = NWEndpoint.service(name: invite.service, type: screenServiceType, domain: "local.", interface: nil)
         let endpoint = relayPort.flatMap { NWEndpoint.Port(rawValue: $0) }.map { NWEndpoint.hostPort(host: "127.0.0.1", port: $0) } ?? direct
         patience = relayPort == nil ? 4 : 15
@@ -517,6 +558,7 @@ final class ScreenViewer {
             case .ready:
                 self.joined = true
                 self.link.receive { [weak self] kind, body in self?.received(kind, body) ?? false }
+                if self.hears { self.link.send(.needKeyframe, ScreenLink.hears) }
                 DispatchQueue.main.async { self.onJoined() }
             case .failed, .cancelled: self.finish()
             default: break
@@ -529,6 +571,7 @@ final class ScreenViewer {
 
     func stop() { queue.async { self.finish() } }
     func send(_ pointer: PointerUpdate) { queue.async { if self.joined && !self.ended { self.link.send(.pointer, pointer.data) } } }
+    func mute(_ on: Bool) { queue.async { self.muted = on; if on { self.voice.stop() } } }
     func requestKeyframe() { queue.async { if self.joined && !self.ended { self.link.send(.needKeyframe) } } }
 
     private func received(_ kind: ScreenLink.Kind, _ body: Data) -> Bool {
@@ -541,6 +584,15 @@ final class ScreenViewer {
             guard let format = format, let sample = Self.sample(picture, format) else { return false }
             DispatchQueue.main.async { self.onSample(sample); if let pointer = pointer { self.onTheirPointer(pointer) } }
             link.send(.received)
+            return true
+        case .voice:
+            guard let packets = Voice.unpack(body) else { return false }
+            if speaking == packets.isEmpty {
+                speaking = !packets.isEmpty
+                let speaking = self.speaking
+                DispatchQueue.main.async { self.onVoice(speaking) }
+            }
+            if packets.isEmpty { voice.stop() } else if !muted { voice.play(packets) }
             return true
         default: return false
         }
@@ -582,7 +634,7 @@ final class ScreenViewer {
 
     private func finish() {
         guard !ended else { return }
-        ended = true; link.connection.cancel()
+        ended = true; link.connection.cancel(); voice.stop()
         let joined = self.joined
         DispatchQueue.main.async { self.onEnd(joined) }
     }

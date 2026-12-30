@@ -266,6 +266,7 @@ private struct ServerForm: View {
 }
 
 let notificationSettings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "")")!
+let microphoneSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
 let recordingSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
 func agentName(_ runtime: String) -> String { ["claude-code": "Claude Code", "codex": "Codex"][runtime] ?? "Your agent" }
 func shortPath(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }

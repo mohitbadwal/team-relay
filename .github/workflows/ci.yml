@@ -43,7 +43,7 @@ jobs:
         run: sh scripts/test-macos-signing.sh
       - name: Compile screen-share self-check
         if: runner.os == 'macOS'
-        run: swiftc -typecheck desktop/macos/ScreenShare.swift desktop/macos/selfcheck/main.swift
+        run: swiftc -typecheck desktop/macos/ScreenShare.swift desktop/macos/ScreenVoice.swift desktop/macos/selfcheck/main.swift
 
   formatting-and-race:
     runs-on: ubuntu-latest
