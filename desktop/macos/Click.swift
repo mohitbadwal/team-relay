@@ -8,7 +8,7 @@ import Foundation
 struct ClickKey {
     private let key = Curve25519.Signing.PrivateKey()
     // What the receiver only does for the person.
-    static let actions: Set<String> = ["pending", "inspect", "approve", "reply", "deny", "activity-read", "activity-remove", "approval-grants", "revoke-approval-grant"]
+    static let actions: Set<String> = ["pending", "inspect", "approve", "reply", "deny", "activity-read", "activity-remove", "approval-grants", "revoke-approval-grant", "pause", "resume"]
 
     func sign(_ action: [String], answer: String) throws -> [String: Any] {
         let click: [String: Any] = ["id": UUID().uuidString, "at": Int(Date().timeIntervalSince1970), "action": action, "answer": answer]

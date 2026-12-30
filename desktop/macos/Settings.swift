@@ -220,13 +220,19 @@ private struct ConnectionSettings: View {
             }
             if changing { ServerForm(model: model) { changing = false } }
             LabeledContent("Status", value: !model.running ? "Disconnected" : model.problem == nil ? "Connected" : "Can’t reach the server")
-            Toggle(isOn: Binding(get: { model.running }, set: { act($0 ? "start" : "stop") })) { Text("Receive requests"); Text("When off, teammates can’t reach you, and you can’t ask them.") }
+            if model.running {
+                LabeledContent {
+                    if model.pause != nil { ResumeButton(model: model) } else { Button("Pause for 1 hour") { model.app.pauseHour() }; Button("Pause until I resume") { model.app.pauseOpen() } }
+                } label: { Text(model.pause.map { $0.title } ?? "Requests from teammates"); Text("While paused, nobody can send you requests. You can still ask others, and work in progress goes on.") }
+            }
         }
         Section("Something not working?") {
             HStack {
                 Button("Check setup") { model.app.showReport("doctor", "Setup check") }
                 Button("Show log") { model.app.showReport("logs", "Connection log") }
                 Button("Restart connection") { act("restart") }.disabled(!model.running)
+                Button(model.running ? "Disconnect" : "Connect") { act(model.running ? "stop" : "start") }
+                    .help(model.running ? "Teammates can’t reach you, and you can’t ask them." : "")
             }
             if let report = model.report {
                 Text(report.title).fontWeight(.semibold)

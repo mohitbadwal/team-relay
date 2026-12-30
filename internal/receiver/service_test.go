@@ -37,6 +37,7 @@ type fakeRelayClient struct {
 	heartbeatCard protocol.AgentCard
 	submitted     chan protocol.ResultPayload
 	artifacts     map[string]*protocol.ArtifactContent
+	beats         []protocol.AgentHeartbeat
 	decideCalls   int
 	decisions     []protocol.DecisionPayload
 	inspectCalls  int
@@ -55,8 +56,11 @@ func (f *fakeRelayClient) record(value string) {
 	f.mu.Unlock()
 }
 
-func (f *fakeRelayClient) Heartbeat(_ context.Context, _ protocol.AgentHeartbeat) (*protocol.AgentCard, error) {
+func (f *fakeRelayClient) Heartbeat(_ context.Context, beat protocol.AgentHeartbeat) (*protocol.AgentCard, error) {
 	f.record("heartbeat")
+	f.mu.Lock()
+	f.beats = append(f.beats, beat)
+	f.mu.Unlock()
 	select {
 	case f.heartbeat <- struct{}{}:
 	default:

@@ -104,7 +104,8 @@ teammate's computer.
 - `GET /v1/outbox` returns only requests the calling device sent, without prompts
   or answers.
 - While a teammate's request runs, the local control API stays locked except for
-  health and stopping a run, which can only end work. The Mac app still lists who
+  health, stopping a run and pausing, which can only mean less work. Resuming and
+  shortening a pause stay locked. The Mac app still lists who
   is waiting: it reads the same approval-safe metadata from `pending_requests.json`,
   which any process of this user could already read. The whole request and every
   decision stay behind the lock, unless the person's own app asks.
@@ -119,7 +120,11 @@ teammate's computer.
 - A standing grant starts only requests sent less than 30 minutes ago. Ordinary
   requests wait up to eight hours by default, so an older one asks the recipient
   even when a grant covers it. One that arrived in time and waits only for the
-  agent to have room still starts.
+  agent to have room still starts, unless a pause came in between.
+- While a recipient is paused, the relay refuses new requests for that device, and
+  no standing grant starts one that is already waiting. Teammates see that it takes
+  no requests, not until when. A pause that cannot be read counts as one. What the
+  person allowed before the pause still runs, also when it waits for room.
 - Approval grants are private recipient-local state. The requester cannot ask
   for, select, or inspect them. `ask_always` authorizes only the current request
   and stores no grant. `conversation_30m` is bound to the conversation and its

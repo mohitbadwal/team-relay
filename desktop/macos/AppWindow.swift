@@ -7,6 +7,8 @@ import UserNotifications
 
 struct Person: Identifiable, Equatable {
     let id: String, name: String, device: String, online: Bool
+    var paused = false // Online, but takes no requests now.
+    var reachable: Bool { online && !paused }
     var color: NSColor { Person.color(name) }
 
     // Each person keeps one colour for their pointer and their row.
@@ -19,7 +21,7 @@ struct Person: Identifiable, Equatable {
 struct Sharing: Equatable { var name: String, what: String, joined = false, viaRelay = false, microphone = false }
 struct Watching: Equatable { var name: String, minimized: Bool, viaRelay: Bool, microphone = false }
 struct Incoming: Identifiable, Equatable {
-    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String, sent: Date?, saved: String
+    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String, sent: Date?, expires: Date?, saved: String
     private let details: [[String]]
     var facts: [(String, String)] { details.map { ($0[0], $0[1]) } }
     init(_ notice: [String: Any]) {
@@ -28,7 +30,7 @@ struct Incoming: Identifiable, Equatable {
         let modes = (notice["requested_access"] as? [[String: Any]] ?? []).map { $0["mode"] as? String }
         readsOnly = !modes.isEmpty && modes.allSatisfy { $0 == "read_only" }
         let context = RequestDetails(notice["context"]); about = context.short; project = context.project; details = context.facts
-        sent = goDate(notice["created_at"] as? String ?? ""); saved = notice["saved_approval"] as? String ?? ""
+        sent = goDate(notice["created_at"] as? String ?? ""); expires = goDate(notice["expires_at"] as? String ?? ""); saved = notice["saved_approval"] as? String ?? ""
     }
     var queued: Bool { saved == "queued" } // A saved approval starts it once the agent has room.
 }
@@ -57,6 +59,12 @@ struct Project: Identifiable, Equatable {
         let named = projects.filter { ($0.repository as NSString).lastPathComponent.lowercased() == name }
         return named.count == 1 ? named[0] : nil
     }
+}
+struct Pause: Equatable {
+    let until: Date? // Nil until the person resumes.
+    init?(_ value: Any?) { guard let value = value as? [String: Any] else { return nil }; until = goDate(value["until"] as? String ?? "") }
+    var over: Bool { until.map { $0 <= Date() } ?? false }
+    var title: String { until.map { "Paused until \(clock($0))" } ?? "Paused until you resume" }
 }
 struct Connecting: Equatable { let id: String, name: String }
 struct Notice: Equatable { let title: String, detail: String; var link: URL? }
@@ -159,6 +167,8 @@ final class AppModel: ObservableObject {
     @Published var choosing: Person?
     @Published var choices: [Choice]?
     @Published var aiming: Person? // Their pointer is being dragged to a window now.
+    @Published var pause: Pause? // Set while this person takes no requests.
+    @Published var reminders: [String: Date] = [:] // Requests to be reminded of, and when.
     @Published var notice: Notice?   // Something ended; stays until dismissed.
     @Published var place: Place? { didSet { if place != oldValue { app.opened() } } }
     @Published var settingsTab = SettingsTab.general
@@ -179,6 +189,7 @@ final class AppModel: ObservableObject {
     unowned let app: RelayApp
     init(app: RelayApp) { self.app = app }
     var canForget: Bool { running && !locked } // The receiver keeps the list.
+    func later(_ item: Incoming) -> Bool { reminders[item.id] != nil }
     func set<T: Equatable>(_ key: ReferenceWritableKeyPath<AppModel, T>, _ value: T) { if self[keyPath: key] != value { self[keyPath: key] = value } }
 }
 
@@ -248,10 +259,13 @@ private struct Banners: View {
                 banner(notice.title, notice.detail, .secondary) { if let link = notice.link { Link("Open System Settings", destination: link) }; Button("Dismiss") { model.notice = nil } }
             }
             if model.enrolled && !model.running { banner("You’re disconnected", "Teammates can’t reach you.", .orange) { Button("Connect") { model.app.performService("start") }.buttonStyle(.borderedProminent) } }
-            else if model.enrolled, let problem = model.problem {
+            else if model.enrolled, let pause = model.pause {
+                banner(pause.title, "Teammates can’t send you requests or show you a screen. You can still ask them.", .secondary) { ResumeButton(model: model) }
+            }
+            if model.enrolled && model.running, let problem = model.problem {
                 banner("Can’t reach the server", problem, .orange) { Button("Try again") { model.app.loadPeople() }; Button("Connection…") { model.settingsTab = .connection; model.place = .settings } }
             }
-        }.padding(.horizontal, 20).padding(.top, model.notice != nil || model.enrolled && (!model.running || model.problem != nil) ? 14 : 0)
+        }.padding(.horizontal, 20).padding(.top, model.notice != nil || model.enrolled && (!model.running || model.pause != nil || model.problem != nil) ? 14 : 0)
     }
     private func banner<Actions: View>(_ title: String, _ detail: String, _ color: Color, @ViewBuilder actions: () -> Actions) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
@@ -268,7 +282,8 @@ private struct Sidebar: View {
     @ObservedObject var model: AppModel
     private var working: [Activity] { model.activity.filter(\.working) }
     private var waiting: [Activity] { model.activity.filter { $0.finished == nil && !$0.working } }
-    private var needsYou: [Incoming] { model.incoming.filter { !$0.queued } }
+    private var needsYou: [Incoming] { model.incoming.filter { !$0.queued && !model.later($0) } }
+    private var later: [Incoming] { model.incoming.filter { !$0.queued && model.later($0) } }
     private var queued: [Incoming] { model.incoming.filter { $0.queued } }
     private var earlier: [Activity] { model.activity.filter { $0.finished != nil } }
     var body: some View {
@@ -276,6 +291,7 @@ private struct Sidebar: View {
         // is open must stay open then, so only a real choice counts.
         List(selection: Binding(get: { model.place }, set: { if let place = $0 { model.place = place } })) {
             if !needsYou.isEmpty { Section("Needs you") { ForEach(needsYou) { row(.request($0.id), $0.name, $0.isScreen ? "Wants to show you a screen" : $0.title, $0.name + ($0.about.isEmpty ? "" : ", " + $0.about)) } } }
+            if !later.isEmpty { Section("Later") { ForEach(later) { item in row(.request(item.id), item.name, item.isScreen ? "Wants to show you a screen" : item.title, "Reminds you at \(clock(model.reminders[item.id] ?? Date()))") } } }
             if !working.isEmpty { Section("Working now") { ForEach(working) { row(.request($0.id), $0.requester, $0.title, $0.sent ? "\($0.requester)’s agent, for you" : $0.status == "accepted" ? "For \($0.requester), starts by itself" : "Your agent, for \($0.requester)", spins: $0.sent || $0.status != "accepted") } } }
             if !waiting.isEmpty || !queued.isEmpty { Section("Waiting") {
                 ForEach(queued) { row(.request($0.id), $0.name, $0.title, "\($0.name), starts by itself") }
@@ -331,8 +347,8 @@ private struct Sidebar: View {
                 Button { model.place = .settings } label: { Label("Settings", systemImage: "gearshape").padding(.horizontal, 8).padding(.vertical, 5).background(model.place == .settings ? Color.primary.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityAddTraits(model.place == .settings ? .isSelected : [])
                 Spacer()
-                Circle().fill(model.running && model.problem == nil ? Color.green : .orange).frame(width: 7, height: 7).accessibilityHidden(true)
-                Text(!model.running ? "Disconnected" : model.problem == nil ? "Connected" : "Server away").font(.callout).foregroundStyle(.secondary)
+                Circle().fill(model.running && model.problem == nil && model.pause == nil ? Color.green : .orange).frame(width: 7, height: 7).accessibilityHidden(true)
+                Text(!model.running ? "Disconnected" : model.problem != nil ? "Server away" : model.pause != nil ? "Paused" : "Connected").font(.callout).foregroundStyle(.secondary)
             }.padding(.leading, 6).padding(.trailing, 14)
         }.padding(.bottom, 9).background(.bar)
     }
@@ -351,7 +367,7 @@ private struct Pointer: View {
 private struct PersonRow: View {
     @ObservedObject var model: AppModel
     let person: Person
-    private var canShare: Bool { canShareWindows && person.online && model.sharing == nil }
+    private var canShare: Bool { canShareWindows && person.reachable && model.sharing == nil }
     var body: some View {
         HStack(spacing: 8) {
             Pointer(person: person.name, selected: model.place == .person(person.id), online: person.online)
@@ -359,7 +375,7 @@ private struct PersonRow: View {
                 .overlay { PointerHandle(app: model.app, person: person, enabled: canShare).padding(-5).help(canShare ? "Drag onto a window to show it to \(person.name)" : "") }
             Text(person.name).lineLimit(1)
             Spacer(minLength: 0)
-            if !person.online { Text("Offline").font(.callout).foregroundStyle(.secondary) }
+            if !person.reachable { Text(person.online ? "Paused" : "Offline").font(.callout).foregroundStyle(.secondary) }
         }.padding(.vertical, 2).accessibilityElement(children: .combine)
     }
 }
@@ -404,6 +420,30 @@ private struct Facts: View {
         Grid(alignment: .topLeading, horizontalSpacing: 14, verticalSpacing: 4) {
             ForEach(facts.filter { !$0.1.isEmpty }, id: \.0) { fact in GridRow { Text(fact.0).foregroundStyle(.secondary); Text(verbatim: fact.1).textSelection(.enabled) } }
         }
+    }
+}
+
+private struct RemindMenu: View {
+    @ObservedObject var model: AppModel
+    let item: Incoming
+    // None after it expires.
+    private var choices: [(String, TimeInterval)] { [("In 15 minutes", 900), ("In 1 hour", 3600), ("In 3 hours", 10800)].filter { Date().addingTimeInterval($0.1 + 60) < item.expires ?? .distantFuture } }
+    var body: some View {
+        // One that starts by itself does not wait for this person.
+        if !item.queued, model.later(item) || !choices.isEmpty {
+            Menu("Remind me") {
+                ForEach(choices, id: \.1) { choice in Button(choice.0) { model.app.remind(item.id, at: Date().addingTimeInterval(choice.1)) } }
+                if model.later(item) { Divider(); Button("Don’t remind me") { model.app.remind(item.id, at: nil) } }
+            }.fixedSize().help("\(item.name) isn’t told, and still waits for you.")
+        }
+    }
+}
+
+struct ResumeButton: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        // Only this app may undo the pause during a run, not the run itself.
+        Button("Resume") { model.app.resume() }.disabled(model.locked).help(model.locked ? "You can resume when your agent has finished its current work." : "Take requests again")
     }
 }
 
@@ -505,6 +545,7 @@ private struct ApprovePane: View {
                 HStack {
                     Button("Decline") { model.app.decline(item.id) }.disabled(model.locked)
                     Button(replying ? "Let my agent answer" : "Reply myself") { replying.toggle() }
+                    RemindMenu(model: model, item: item)
                     Spacer()
                     if replying {
                         Button("Send reply") { model.app.decide(item.id, ["reply", item.id], input: ["answer": reply]) }.buttonStyle(.borderedProminent).disabled(model.locked || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -669,7 +710,7 @@ private struct PersonPane: View {
     private var example: String { "Ask \(person.name)’s agent how their login check works" }
     private let grid = [GridItem(.adaptive(minimum: 150), spacing: 10)]
     var body: some View {
-        Pane(title: person.name, detail: person.online ? "Online, \(person.device)" : "Offline") {
+        Pane(title: person.name, detail: person.paused && person.online ? "Paused, takes no requests now" : person.online ? "Online, \(person.device)" : "Offline") {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Ask \(person.name)’s agent").font(.headline)
                 Text("Ask from any of your chats, so your agent can add the details:").foregroundStyle(.secondary)
@@ -681,6 +722,7 @@ private struct PersonPane: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Show \(person.name) something").font(.headline)
                 if let sharing = model.sharing { Text(sharing.joined ? "\(sharing.name) can see \(sharing.what)." : "Waiting for \(sharing.name) to join. They will see \(sharing.what).").foregroundStyle(.secondary) }
+                else if person.online && person.paused { Text("You can share once \(person.name) takes requests again.").foregroundStyle(.secondary) }
                 else if !person.online { Text("You can share once \(person.name)’s Mac is on and connected.").foregroundStyle(.secondary) }
                 else if model.choosing != person {
                     Button(canShareWindows ? "Choose a window or screen…" : "Choose a screen…") { chosen = nil; model.app.choose(person) }
@@ -1076,9 +1118,9 @@ extension RelayApp {
         window.makeKeyAndOrderFront(nil)
     }
 
-    var needingYou: Int { model.incoming.filter { !$0.queued }.count }
+    var needingYou: Int { model.incoming.filter { !$0.queued && !model.later($0) }.count }
     func syncModel() {
-        model.set(\.enrolled, enrolled); model.set(\.running, running); model.set(\.busy, busy); model.set(\.locked, locked)
+        model.set(\.enrolled, enrolled); model.set(\.running, running); model.set(\.busy, busy); model.set(\.locked, locked); model.set(\.pause, pause)
         model.set(\.incoming, pending.map(Incoming.init))
         if model.place == nil, let first = model.incoming.first.map({ Place.request($0.id) }) ?? model.people.first.map({ Place.person($0.id) }) { model.place = first }
         if let window = viewerWindow, let watched = watched { model.set(\.watching, Watching(name: watched.name, minimized: window.isMiniaturized, viaRelay: watched.viaRelay, microphone: watched.microphone)) } else { model.set(\.watching, nil) }
@@ -1100,7 +1142,7 @@ extension RelayApp {
             self.model.set(\.problem, nil); self.model.set(\.peopleLoaded, true)
             self.agents = (value as? [String: Any])?["agents"] as? [[String: Any]] ?? []
             self.model.set(\.people, self.agents.map {
-                Person(id: $0["agent_id"] as? String ?? "", name: $0["display_name"] as? String ?? "Teammate", device: $0["device_name"] as? String ?? "", online: $0["online"] as? Bool ?? false)
+                Person(id: $0["agent_id"] as? String ?? "", name: $0["display_name"] as? String ?? "Teammate", device: $0["device_name"] as? String ?? "", online: $0["online"] as? Bool ?? false, paused: $0["accepting_requests"] as? Bool == false)
             }.sorted { ($0.online ? 0 : 1, $0.name, $0.id) < ($1.online ? 0 : 1, $1.name, $1.id) })
             self.syncModel()
         }
@@ -1187,6 +1229,10 @@ extension RelayApp {
     // One request at a time, so that each notification opens its own.
     func announceRequests() {
         for item in pending.map(Incoming.init) where !item.queued {
+            if let at = model.reminders[item.id] {
+                if at > Date() { continue }
+                model.reminders[item.id] = nil; seen.remove(item.id) // Told like a new one, also during a pause.
+            } else if pause != nil { continue } // What came just before it is told when it ends.
             let new = seen.insert(item.id).inserted, kind = item.isScreen ? "screen" : "request"
             guard wants("notifyAsks") else { continue }
             if new {
@@ -1196,6 +1242,13 @@ extension RelayApp {
             } else if !locked && toldEarly.remove(item.id) != nil { tellPerson(item.id, "You can answer \(item.name) now", item.title, kind: kind) }
         }
     }
+    func remind(_ id: String, at: Date?) {
+        model.reminders[id] = at; keepReminders()
+        // The next request that needs an answer, or the same one if there is none.
+        if at != nil, let next = model.incoming.first(where: { !$0.queued && !model.later($0) }) { model.place = .request(next.id) }
+        rebuildMenu(); planLook()
+    }
+    func keepReminders() { UserDefaults.standard.set(model.reminders, forKey: "reminders") }
     func announceAnswers() {
         let told = Set(UserDefaults.standard.stringArray(forKey: "announced") ?? []), unread = model.activity.filter { $0.unread }
         let fresh = unread.filter { !told.contains($0.id) }
@@ -1351,7 +1404,7 @@ extension RelayApp {
         endAim(dropped: false)
         guard screenHost == nil else { cancelled(); return }
         loadPeople()
-        let online = model.people.filter(\.online), person = person ?? (online.count == 1 ? online[0] : nil)
+        let online = model.people.filter(\.reachable), person = person ?? (online.count == 1 ? online[0] : nil)
         model.notice = nil; model.aiming = person
         aim = PointerAim(person) { [weak self] in cancelled(); self?.endAim(dropped: false) }
     }
@@ -1362,7 +1415,7 @@ extension RelayApp {
         guard dropped, let target = aim.target, mayCapture() else { return }
         if let person = aim.person { share(target, with: person.id); return }
         loadPeople {
-            let online = self.model.people.filter(\.online)
+            let online = self.model.people.filter(\.reachable)
             if online.count == 1 { self.share(target, with: online[0].id); return }
             if online.isEmpty { self.tell("Nobody is online", "You can share once a teammate’s Mac is on and connected."); return }
             let menu = NSMenu(); menu.autoenablesItems = false

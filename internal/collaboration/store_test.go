@@ -854,3 +854,32 @@ func TestPrepareArtifactsRejectsUnsafeMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestPausedAgentIsListedButTakesNoRequest(t *testing.T) {
+	store, requester, target, _ := artifactTestStore(t)
+	ctx := context.Background()
+	beat := func(peer auth.Principal, accepting bool) {
+		t.Helper()
+		if _, err := store.Heartbeat(ctx, peer, protocol.AgentHeartbeat{
+			DisplayName: peer.DisplayName, Availability: protocol.AvailabilityAvailable, AcceptingRequests: accepting,
+			Runtime: protocol.RuntimeDescriptor{ID: peer.Runtime, DisplayName: peer.Runtime}, PermissionMode: protocol.PermissionReadOnly,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ask := func(from auth.Principal, to, key string) error {
+		_, _, _, err := store.CreateRequest(ctx, from, protocol.CreateRequest{TargetAgentID: to, Title: "Hello", Prompt: "Hello", ExpiresInSeconds: 600, IdempotencyKey: key})
+		return err
+	}
+	beat(target, false)
+	if err := ask(requester, target.AgentID, "to_paused"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("request to a paused agent: %v", err)
+	}
+	if err := ask(target, requester.AgentID, "from_paused"); err != nil {
+		t.Fatalf("a paused agent cannot ask others: %v", err)
+	}
+	beat(target, true)
+	if err := ask(requester, target.AgentID, "to_resumed"); err != nil {
+		t.Fatalf("request after the pause: %v", err)
+	}
+}

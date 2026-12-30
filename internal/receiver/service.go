@@ -82,15 +82,16 @@ type Service struct {
 	approvalAuthority   ApprovalAuthority
 	approvalFingerprint string
 
-	mutationMu  sync.Mutex
-	reconcileMu sync.Mutex
-	runMu       sync.RWMutex
-	runCtx      context.Context
-	running     bool
-	active      map[string]context.CancelFunc
-	waiting     map[string]context.CancelFunc // Those of them that are allowed but have not begun.
-	sentChanged chan struct{}
-	activeWG    sync.WaitGroup
+	mutationMu   sync.Mutex
+	reconcileMu  sync.Mutex
+	runMu        sync.RWMutex
+	runCtx       context.Context
+	running      bool
+	active       map[string]context.CancelFunc
+	waiting      map[string]context.CancelFunc // Those of them that are allowed but have not begun.
+	sentChanged  chan struct{}
+	pauseChanged chan struct{}
+	activeWG     sync.WaitGroup
 }
 
 const (
@@ -199,6 +200,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 		active:              make(map[string]context.CancelFunc),
 		waiting:             make(map[string]context.CancelFunc),
 		sentChanged:         make(chan struct{}, 1),
+		pauseChanged:        make(chan struct{}, 1),
 		approvalFingerprint: approvalFingerprint,
 	}, nil
 }
@@ -278,7 +280,7 @@ func (s *Service) Run(ctx context.Context) error {
 			ReturnedFiles:    s.artifacts != nil && s.controller.ConfiguredPolicy().AllowWrites,
 		},
 	}
-	card, err := s.client.Heartbeat(runCtx, s.heartbeat)
+	card, err := s.client.Heartbeat(runCtx, s.currentHeartbeat())
 	if err != nil {
 		return fmt.Errorf("publish initial heartbeat: %w", err)
 	}
@@ -912,6 +914,16 @@ func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestN
 	}
 	s.approvalDecisionMu.Lock()
 	defer s.approvalDecisionMu.Unlock()
+	if s.paused() {
+		// One that arrived before the pause. The next look after it goes on. One that
+		// waited for room loses its place, so that an old one asks after a long pause.
+		if record, ok := s.pending.Get(notice.RequestID); ok && record.Saved == SavedApprovalQueued {
+			if err := s.pending.SetSaved(notice.RequestID, ""); err != nil {
+				s.logger.Warn("persist why a request waits failed", "request_id", notice.RequestID, "error", relayruntime.SafeSummary(err.Error()))
+			}
+		}
+		return
+	}
 	authority, err := s.currentApprovalAuthority()
 	if err != nil {
 		return
@@ -1325,6 +1337,9 @@ func (s *Service) recoverOperationLocked(ctx context.Context, requestID, convers
 		}
 		if operation.Decision == protocol.DecisionAllowOnce && s.hasActiveExecution() && !s.hasActiveRequest(requestID) {
 			return nil
+		}
+		if operation.Decision == protocol.DecisionAllowOnce && operation.ApprovalLevel.standing() && s.paused() {
+			return nil // The relay has no decision yet, so it waits like the others.
 		}
 		if operation.Decision == protocol.DecisionAllowOnce {
 			if authorityErr := s.requireCurrentApprovalAuthority(operation); authorityErr != nil {
@@ -1914,6 +1929,13 @@ func newOpaqueID(prefix string) (string, error) {
 	return prefix + hex.EncodeToString(value), nil
 }
 
+// currentHeartbeat is also how a pause that is over ends.
+func (s *Service) currentHeartbeat() protocol.AgentHeartbeat {
+	heartbeat := s.heartbeat
+	heartbeat.AcceptingRequests = heartbeat.AcceptingRequests && !s.paused()
+	return heartbeat
+}
+
 func (s *Service) heartbeatLoop(ctx context.Context) {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
@@ -1921,8 +1943,11 @@ func (s *Service) heartbeatLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.pauseChanged:
+			ticker.Reset(time.Millisecond)
 		case <-ticker.C:
-			if card, err := s.client.Heartbeat(ctx, s.heartbeat); err != nil && ctx.Err() == nil {
+			ticker.Reset(s.interval)
+			if card, err := s.client.Heartbeat(ctx, s.currentHeartbeat()); err != nil && ctx.Err() == nil {
 				s.logger.Warn("publish heartbeat failed", "error", relayruntime.SafeSummary(err.Error()))
 			} else if err == nil {
 				if identityErr := s.activateApprovalAuthority(card); identityErr != nil {

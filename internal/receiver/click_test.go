@@ -87,6 +87,14 @@ func TestThePersonDecidesWhileAnAgentRuns(t *testing.T) {
 		controller.reply != "typed by hand" || controller.revoked != "grant_1" || len(controller.read) != 1 {
 		t.Fatalf("decisions = %+v", controller)
 	}
+	app.click(http.StatusOK, "pause", "60")
+	if !controller.paused {
+		t.Fatal("not paused")
+	}
+	app.click(http.StatusOK, "resume")
+	if controller.paused {
+		t.Fatal("still paused")
+	}
 	app.click(http.StatusBadRequest, "restart")
 }
 

@@ -94,7 +94,11 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		var output bytes.Buffer
 		err := lifecycle.Run(ctx, "receiver", "status", a.serviceConfig, false, &output, &output)
 		own := err == nil && runningSummary(output.String())
-		return map[string]any{"service": strings.TrimSpace(output.String()), "running": own && a.healthy(ctx), "detail": errorText(err)}, nil
+		pause, pauseErr := receiver.ReadPause(a.settings.StateDir)
+		if pauseErr != nil {
+			pause = &receiver.Pause{} // As the receiver sees it.
+		}
+		return map[string]any{"service": strings.TrimSpace(output.String()), "running": own && a.healthy(ctx), "detail": errorText(err), "pause": pause}, nil
 	case "start", "restart", "stop", "logs":
 		if args[0] == "start" || args[0] == "restart" {
 			if err := a.checkConnectionOwner(ctx); err != nil {
@@ -109,7 +113,7 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		return map[string]string{"text": output.String()}, nil
 	case "click":
 		return a.click(ctx, in)
-	case "doctor", "pending", "inspect", "approve", "reply", "deny", "approval-grants", "revoke-approval-grant", "stop-request", "activity-read", "activity-remove":
+	case "doctor", "pending", "inspect", "approve", "reply", "deny", "approval-grants", "revoke-approval-grant", "stop-request", "activity-read", "activity-remove", "pause", "resume":
 		var stdin io.Reader
 		if args[0] == "reply" {
 			var input struct {

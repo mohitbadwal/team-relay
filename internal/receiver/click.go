@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -178,6 +179,24 @@ func ControlTarget(command string, args []string, answer string) (method, path s
 			return "", "", nil, err
 		}
 		return http.MethodPost, "/v1/activity/" + strings.TrimPrefix(command, "activity-"), body, nil
+	case "pause":
+		minutes := 0
+		if len(args) > 1 {
+			return "", "", nil, errors.New("pause accepts only a number of minutes")
+		}
+		if len(args) == 1 {
+			var err error
+			if minutes, err = strconv.Atoi(args[0]); err != nil || minutes < 1 {
+				return "", "", nil, errors.New("pause accepts a number of minutes, or nothing to pause until you resume")
+			}
+		}
+		body, err := json.Marshal(map[string]int{"minutes": minutes})
+		return http.MethodPost, "/v1/pause", body, err
+	case "resume":
+		if len(args) != 0 {
+			return "", "", nil, errors.New("resume does not accept arguments")
+		}
+		return http.MethodDelete, "/v1/pause", nil, nil
 	case "approval-grants":
 		if len(args) != 0 {
 			return "", "", nil, errors.New("approval-grants does not accept arguments")

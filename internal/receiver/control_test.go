@@ -9,12 +9,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mohitbadwal/team-relay/internal/privatefs"
 	"github.com/mohitbadwal/team-relay/internal/protocol"
 )
 
 type fakeApprovalController struct {
+	paused    bool
+	pauseErr  error
 	busy      bool
 	requests  []PendingRecord
 	proposal  protocol.ProposalPayload
@@ -33,6 +36,11 @@ type fakeApprovalController struct {
 	removed   []string
 }
 
+func (f *fakeApprovalController) Pause(context.Context, time.Duration) (Pause, error) {
+	f.paused = true
+	return Pause{}, f.pauseErr
+}
+func (f *fakeApprovalController) Resume() error            { f.paused = false; return nil }
 func (f *fakeApprovalController) ControlBusy() bool        { return f.busy }
 func (f *fakeApprovalController) Pending() []PendingRecord { return f.requests }
 func (f *fakeApprovalController) InspectProposal(_ context.Context, requestID string) (*protocol.ProposalPayload, error) {
@@ -209,6 +217,7 @@ func TestControlServerLocksSensitiveEndpointsWhileRuntimeIsActive(t *testing.T) 
 		{http.MethodDelete, "/v1/approval-grants/grant_1"},
 		{http.MethodPost, "/v1/activity/read"},
 		{http.MethodPost, "/v1/activity/remove"},
+		{http.MethodDelete, "/v1/pause"},
 	} {
 		request := httptest.NewRequest(target.method, target.path, nil)
 		request.Header.Set("Authorization", "Bearer local-secret")
@@ -305,6 +314,17 @@ func TestControlServerStopsARunAndChangesActivity(t *testing.T) {
 	}
 	if code := call("/v1/requests/req_1/stop", "local-secret", ""); code != http.StatusAccepted || controller.stopped != "req_1" {
 		t.Fatalf("stop while running = %d, stopped %q", code, controller.stopped)
+	}
+	if code := call("/v1/pause", "local-secret", `{"minutes":60}`); code != http.StatusOK || !controller.paused {
+		t.Fatalf("pause while running = %d", code)
+	}
+	controller.pauseErr = errPauseShortened
+	if code := call("/v1/pause", "local-secret", `{"minutes":1}`); code != http.StatusLocked {
+		t.Fatalf("shortening a pause while running = %d", code)
+	}
+	controller.pauseErr = nil
+	if code := call("/v1/pause", "local-secret", `{"minutes":99999}`); code != http.StatusBadRequest {
+		t.Fatalf("a pause without an end in sight = %d", code)
 	}
 	controller.busy = false
 	if code := call("/v1/activity/remove", "local-secret", `{"request_ids":["a","b"]}`); code != http.StatusOK || len(controller.removed) != 2 {
