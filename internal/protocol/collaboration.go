@@ -18,6 +18,8 @@ const (
 	// RequiresPerson request away from standing grants. The relay refuses such a
 	// request for any other receiver, which would otherwise auto-run it.
 	CapabilityPersonReply = "person-reply"
+	// CapabilityPet begins the look of a pet, which says nothing about an agent.
+	CapabilityPet = "pet:"
 
 	// ScreenInvitePrefix starts a RequiresPerson prompt that carries a one-use
 	// screen-share key. Apps show a Join button; agents never see the message.

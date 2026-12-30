@@ -8,6 +8,7 @@ import UserNotifications
 struct Person: Identifiable, Equatable {
     let id: String, name: String, device: String, online: Bool
     var paused = false // Online, but takes no requests now.
+    var pet: Pet? // Not from an older version, or when they turned it off.
     var reachable: Bool { online && !paused }
     var color: NSColor { Person.color(name) }
 
@@ -21,11 +22,11 @@ struct Person: Identifiable, Equatable {
 struct Sharing: Equatable { var name: String, what: String, joined = false, viaRelay = false, microphone = false }
 struct Watching: Equatable { var name: String, minimized: Bool, viaRelay: Bool, microphone = false }
 struct Incoming: Identifiable, Equatable {
-    let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String, sent: Date?, expires: Date?, saved: String
+    let id: String, agent: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String, sent: Date?, expires: Date?, saved: String
     private let details: [[String]]
     var facts: [(String, String)] { details.map { ($0[0], $0[1]) } }
     init(_ notice: [String: Any]) {
-        id = notice["request_id"] as? String ?? ""; name = notice["requester_display_name"] as? String ?? "A teammate"; title = notice["title"] as? String ?? "Request for your agent"
+        id = notice["request_id"] as? String ?? ""; agent = notice["requester_agent_id"] as? String ?? ""; name = notice["requester_display_name"] as? String ?? "A teammate"; title = notice["title"] as? String ?? "Request for your agent"
         preview = notice["prompt_preview"] as? String ?? ""; forPerson = notice["requires_person"] as? Bool ?? false; isScreen = forPerson && ScreenInvite(preview) != nil
         let modes = (notice["requested_access"] as? [[String: Any]] ?? []).map { $0["mode"] as? String }
         readsOnly = !modes.isEmpty && modes.allSatisfy { $0 == "read_only" }
@@ -169,6 +170,8 @@ final class AppModel: ObservableObject {
     @Published var aiming: Person? // Their pointer is being dragged to a window now.
     @Published var pause: Pause? // Set while this person takes no requests.
     @Published var reminders: [String: Date] = [:] // Requests to be reminded of, and when.
+    @Published var pet: OwnPet?
+    var looks: [String: Pet] = [:] // The last known pet of each teammate, by agent and by name.
     @Published var notice: Notice?   // Something ended; stays until dismissed.
     @Published var place: Place? { didSet { if place != oldValue { app.opened() } } }
     @Published var settingsTab = SettingsTab.general
@@ -1142,9 +1145,10 @@ extension RelayApp {
             self.model.set(\.problem, nil); self.model.set(\.peopleLoaded, true)
             self.agents = (value as? [String: Any])?["agents"] as? [[String: Any]] ?? []
             self.model.set(\.people, self.agents.map {
-                Person(id: $0["agent_id"] as? String ?? "", name: $0["display_name"] as? String ?? "Teammate", device: $0["device_name"] as? String ?? "", online: $0["online"] as? Bool ?? false, paused: $0["accepting_requests"] as? Bool == false)
+                Person(id: $0["agent_id"] as? String ?? "", name: $0["display_name"] as? String ?? "Teammate", device: $0["device_name"] as? String ?? "", online: $0["online"] as? Bool ?? false, paused: $0["accepting_requests"] as? Bool == false, pet: Pet(capabilities: $0["capabilities"]))
             }.sorted { ($0.online ? 0 : 1, $0.name, $0.id) < ($1.online ? 0 : 1, $1.name, $1.id) })
-            self.syncModel()
+            for person in self.model.people { self.model.looks[person.id] = person.pet; self.model.looks[person.name] = person.pet }
+            self.syncModel(); self.showPets()
         }
     }
 
@@ -1153,7 +1157,7 @@ extension RelayApp {
             guard case .success(let value) = result else { self.missed = true; self.planLook(); return }
             self.model.set(\.activity, ((value as? [String: Any])?["entries"] as? [[String: Any]] ?? []).compactMap(Activity.init))
             for item in self.model.activity where self.model.decided[item.id] != nil { self.model.decided[item.id] = nil }
-            self.readOpen(); self.announceAnswers()
+            self.readOpen(); self.announceAnswers(); self.showPets()
         }
     }
     // What is open: load the whole request, and count an answer as read.

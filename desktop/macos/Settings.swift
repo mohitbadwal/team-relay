@@ -33,7 +33,7 @@ struct Grant: Identifiable, Equatable {
         }
     }
 }
-enum SettingsTab: String, CaseIterable { case general = "General", agent = "Agent", approvals = "Approvals", connection = "Connection" }
+enum SettingsTab: String, CaseIterable { case general = "General", pet = "Pet", agent = "Agent", approvals = "Approvals", connection = "Connection" }
 
 private func permissionText(_ mode: String) -> String {
     mode == "read_only" ? "Your agent can look at files. It can’t change anything or run commands."
@@ -104,6 +104,7 @@ struct SettingsView: View {
             Form {
                 switch model.settingsTab {
                 case .general: GeneralSettings(model: model)
+                case .pet: PetSettings(model: model)
                 case .agent: AgentSettings(model: model)
                 case .approvals: ApprovalSettings(model: model)
                 case .connection: ConnectionSettings(model: model)
@@ -325,7 +326,7 @@ extension RelayApp {
                 case .success:
                     UserDefaults.standard.set(true, forKey: "setupCompleted")
                     self.model.notice = Notice(title: "You’re connected", detail: "To ask a teammate, start a new chat in \(self.model.agent.name) and say “Find my teammates using Team Relay”.")
-                    done(); self.checkNotifications()
+                    done(); self.checkNotifications(); self.loadPet()
                 case .failure(let error):
                     if self.enrolled { self.model.settingsTab = .agent; self.model.place = .settings }
                     self.showError(error.localizedDescription)

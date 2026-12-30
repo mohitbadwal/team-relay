@@ -151,6 +151,8 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		return map[string]any{"entries": entries}, nil
 	case "chats":
 		return a.chats(ctx)
+	case "pet":
+		return a.pet(ctx, args[1:])
 	case "update-skills":
 		return updateSkills(false)
 	case "replace-skills":

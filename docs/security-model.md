@@ -125,6 +125,11 @@ teammate's computer.
   no standing grant starts one that is already waiting. Teammates see that it takes
   no requests, not until when. A pause that cannot be read counts as one. What the
   person allowed before the pause still runs, also when it waits for room.
+- A pet's look is sent to teammates as one capability. It is random unless the person
+  chooses their habits in Settings. Then the app reads the saved Claude Code and Codex
+  chats of the last 30 days on this Mac and counts times and tool names; the counts
+  and the reasons stay here. The look can still hint at when someone works. The
+  receiving app draws only looks it knows, and a pet never allows a request.
 - Approval grants are private recipient-local state. The requester cannot ask
   for, select, or inspect them. `ask_always` authorizes only the current request
   and stores no grant. `conversation_30m` is bound to the conversation and its

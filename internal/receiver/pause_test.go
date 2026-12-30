@@ -119,11 +119,54 @@ func TestPauseHoldsBackASavedApprovalThatIsSentAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.mustWait("late", "requests are paused")
+	if _, ok := r.service.mutations.Get("late"); !ok {
+		t.Fatal("a recent decision was dropped")
+	}
 	if err := r.service.Resume(); err != nil {
 		t.Fatal(err)
 	}
 	r.mustStart("late")
 	r.end("late")
+}
+
+func TestASavedApprovalThatWasCutOffAsksAfterALongPause(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("late", "conv_2", "alice"))
+	r.arrive("first")
+	if _, err := r.service.Approve(context.Background(), "first", ApprovalLevelTeammateAlways); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("first")
+	r.end("first")
+
+	notice := executionNotice(r.relay.payloads["late"], protocol.StatusAwaitingApproval)
+	notice.CreatedAt = time.Now().Add(300*time.Millisecond - maxUnattendedAge) // Old in a moment.
+	r.relay.mu.Lock()
+	r.relay.inbox.Requests = []protocol.RequestNotice{notice}
+	r.relay.mu.Unlock()
+	r.relay.decide = func(string, protocol.DecisionPayload) (*protocol.MutationResponse, error) {
+		return nil, errors.New("connection dropped")
+	}
+	if err := r.service.handleEvent(peerRequestEvent(t, notice)); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.service.mutations.Get("late"); !ok {
+		t.Fatal("no decision was left to send again")
+	}
+	r.relay.decide = nil
+	if _, err := r.service.Pause(context.Background(), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(350 * time.Millisecond)
+	for range 2 { // During the pause, and after it.
+		if err := r.service.recoverOperation(context.Background(), "late", "conv_2", protocol.StatusAwaitingApproval); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.service.Resume(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.service.maybeAutoApprove(context.Background(), notice)
+	r.mustWait("late", "it is old by now")
 }
 
 func TestPauseCannotBeShortenedDuringARun(t *testing.T) {
