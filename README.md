@@ -386,8 +386,9 @@ so choose them again.
 
 By default a request runs in a fresh session in your usual project. When you
 allow one in the Mac app, you can pick another project, the other agent, or a copy
-of one of your chats. The app picks the project the request is about when you have
-used Claude Code there, and shows the folder before you allow it. Such an approval
+of one of your chats. The app picks the project the request is about, or the one its
+GitHub link names, when you have used Claude Code there, and shows the folder
+before you allow it. Such an approval
 is for one request; standing ones are for a new chat with your usual project and
 agent. Your read-only or guarded-write setting applies everywhere.
 

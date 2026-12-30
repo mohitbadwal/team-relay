@@ -179,7 +179,7 @@ teammate's computer.
   account can read is accepted, so this widens what an approved run can see. Such
   a conversation asks each time: standing grants neither match nor can be made
   there. The Mac app preselects a project from the repository a request claims to
-  be about. That claim is untrusted, so the app shows the folder before approval.
+  be about, or else from its GitHub link. That claim is untrusted, so the app shows the folder before approval.
   If the folder disappears, the run fails without naming it to the requester.
 - Before contacting the relay, every approval—interactive or matched from a
   standing grant—durably records a recipient-generated 256-bit decision

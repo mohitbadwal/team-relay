@@ -67,10 +67,13 @@ struct RequestDetails {
     init(_ value: Any?) {
         let value = value as? [String: Any] ?? [:]
         func text(_ key: String) -> String { value[key] as? String ?? "" }
-        project = text("project"); branch = text("branch"); app = text("app")
-        // github.com/owner/name/pull/389 reads better as PR #389.
-        let parts = text("about").split(separator: "/").map(String.init)
-        if let i = parts.lastIndex(where: { ["pull", "issues"].contains($0) }), i + 1 < parts.count, let number = Int(parts[i + 1].prefix { $0.isNumber }) { about = (parts[i] == "pull" ? "PR #" : "Issue #") + "\(number)" } else { about = text("about") }
+        branch = text("branch"); app = text("app")
+        // github.com/owner/name/pull/389 reads better as PR #389, and names the
+        // project when the sender's app did not.
+        let parts = text("about").split(separator: "/").map(String.init).filter { !["https:", "http:"].contains($0) }
+        let kind = parts.lastIndex { ["pull", "issues"].contains($0) }
+        if let i = kind, i + 1 < parts.count, let number = Int(parts[i + 1].prefix { $0.isNumber }) { about = (parts[i] == "pull" ? "PR #" : "Issue #") + "\(number)" } else { about = text("about") }
+        if text("project").isEmpty, kind == 3 { project = parts[..<3].joined(separator: "/") } else { project = text("project") }
     }
     var short: String { [(project as NSString).lastPathComponent, about].filter { !$0.isEmpty }.joined(separator: ", ") }
     var facts: [[String]] { [["Project", project], ["Branch", branch], ["About", about], ["Sent from", app]].filter { !$0[1].isEmpty } }
