@@ -1056,7 +1056,7 @@ extension RelayApp {
     func loadPeople(then done: @escaping () -> Void = {}) {
         afterPeople.append(done)
         guard enrolled, !loadingPeople else { return }
-        loadingPeople = true
+        loadingPeople = true; peopleAsked = Date()
         call(["teammates"]) { result in
             self.loadingPeople = false
             defer { let waiting = self.afterPeople; self.afterPeople = []; waiting.forEach { $0() } }
@@ -1247,7 +1247,7 @@ extension RelayApp {
                 self.model.decided[id] = nil; self.rebuildMenu(); self.showError(error.localizedDescription)
             } else { self.model.drafts[id] = nil }
             self.refresh(); self.loadActivity()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.model.decided[id] = nil }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { if self.model.decided.removeValue(forKey: id) != nil { self.refresh() } }
         }
     }
 

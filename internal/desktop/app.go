@@ -239,6 +239,7 @@ func (a app) info() (any, error) {
 	profile := cfg.Profiles[cfg.Receiver.Profile]
 	result["enrolled"], result["server"], result["runtime"] = true, cfg.Relay.URL, profile.Runtime
 	result["work_dir"], result["permission"], result["model"] = profile.WorkDir, profile.Policy.Mode, profile.Model
+	result["state_dir"] = a.settings.StateDir // The app watches it for changes.
 	return result, nil
 }
 

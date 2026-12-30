@@ -278,6 +278,7 @@ func shortPath(_ path: String) -> String { (path as NSString).abbreviatingWithTi
 extension RelayApp {
     func take(_ info: [String: Any]) {
         self.info = info; enrolled = info["enrolled"] as? Bool ?? false
+        watchState()
         model.set(\.agent, AgentInfo(info))
         model.set(\.runtimes, (info["runtimes"] as? [[String: String]] ?? []).filter { !($0["executable"] ?? "").isEmpty }.compactMap { $0["id"] })
     }
@@ -357,7 +358,10 @@ extension RelayApp {
     }
 
     func performService(_ action: String) {
-        call([action]) { result in if case .failure(let error) = result { self.showError(error.localizedDescription) }; self.refresh() }
+        call([action]) { result in
+            if case .failure(let error) = result { self.showError(error.localizedDescription) }
+            self.downSince = Date(); self.refresh() // It takes a moment to start.
+        }
     }
     func showReport(_ action: String, _ title: String) {
         model.report = Notice(title: title, detail: "Loading…")

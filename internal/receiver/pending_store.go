@@ -1,6 +1,7 @@
 package receiver
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,7 @@ type PendingStore struct {
 	mu       sync.RWMutex
 	path     string
 	requests map[string]PendingRecord
+	saved    []byte // The requests as last written.
 }
 
 func NewPendingStore(path string) (*PendingStore, error) {
@@ -205,7 +207,16 @@ func (s *PendingStore) parse(data []byte) error {
 	return nil
 }
 
+// writeLocked leaves the file alone when nothing changed: the Mac app looks at the
+// requests whenever it is written, and the inbox is read every 25 seconds.
 func (s *PendingStore) writeLocked() error {
+	requests, err := json.Marshal(s.requests)
+	if err != nil {
+		return fmt.Errorf("encode pending requests: %w", err)
+	}
+	if s.saved != nil && bytes.Equal(requests, s.saved) {
+		return nil
+	}
 	snapshot := pendingSnapshot{Version: pendingStoreVersion, UpdatedAt: time.Now().UTC(), Requests: make(map[string]PendingRecord, len(s.requests))}
 	for key, value := range s.requests {
 		snapshot.Requests[key] = value
@@ -217,5 +228,6 @@ func (s *PendingStore) writeLocked() error {
 	if err := privatefs.AtomicWriteFile(s.path, append(data, '\n'), 0o600); err != nil {
 		return fmt.Errorf("publish pending store: %w", err)
 	}
+	s.saved = requests
 	return nil
 }
