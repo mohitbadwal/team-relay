@@ -327,7 +327,7 @@ extension RelayApp {
         if on { allowMicrophone { if $0, self.screenHost === host { self.showMicrophone(true) } } } else { showMicrophone(false) }
     }
     private func showMicrophone(_ on: Bool) {
-        model.sharing?.microphone = on; sharingFrame?.microphone = on; screenHost?.setMicrophone(on); rebuildMenu()
+        model.sharing?.microphone = on; sharingFrame?.microphone = on; screenHost?.setMicrophone(on, removesNoise: UserDefaults.standard.bool(forKey: "removeNoise")); rebuildMenu()
     }
     // macOS asks once. Nothing listens until a teammate has joined.
     func allowMicrophone(_ done: @escaping (Bool) -> Void) {

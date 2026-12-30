@@ -460,10 +460,12 @@ or type.
 
 To talk while you share, tick **Share my microphone** before you click **Show**,
 or click **Mic off** in the blue bar at any time; the app remembers your choice.
-They hear you once they join, about a fifth of a second late, and can mute you.
-You do not hear them. macOS removes background noise; for more, choose **Voice
-Isolation** under Mic Mode in the menu bar while the microphone is on. With the
-microphone off, nothing listens.
+They hear you once they join, about a third of a second late, and can mute you.
+You do not hear them. In a noisy place, turn on **Remove background noise** in
+**Settings**; while you talk you can then also choose **Voice Isolation** under Mic
+Mode in the menu bar. It is off at first because it needs far more of the
+processor than everything else in a share. With the microphone off, nothing
+listens.
 
 While watching, pinch or press **+** and **-** to zoom, scroll to move around and
 press **0** to see everything. **Follow** keeps their pointer in view. If you

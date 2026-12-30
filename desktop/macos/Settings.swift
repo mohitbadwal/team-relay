@@ -117,6 +117,7 @@ private struct GeneralSettings: View {
     @ObservedObject var model: AppModel
     @AppStorage("notifyAsks") private var asks = true
     @AppStorage("notifyAnswers") private var answers = true
+    @AppStorage("removeNoise") private var removeNoise = false
     @State private var login = SMAppService.mainApp.status == .enabled
     @State private var mayRecord = CGPreflightScreenCaptureAccess()
     var body: some View {
@@ -144,6 +145,7 @@ private struct GeneralSettings: View {
             LabeledContent { if !mayRecord { Link("Open System Settings", destination: recordingSettings) } else { Text("Allowed") } } label: {
                 Text("Screen Recording"); Text("Needed only to share your screen.")
             }
+            Toggle(isOn: $removeNoise) { Text("Remove background noise from my microphone"); Text("For noisy places. Uses more battery while you talk in a screen share.") }
         }
     }
 }

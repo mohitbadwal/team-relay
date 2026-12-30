@@ -172,6 +172,13 @@ _ = voiceDecoder.decode([Data(repeating: 255, count: 40)])
 check(voiceDecoder.decode(spoken[9]) != nil, "damaged sound does not stop what follows")
 
 // Over the local port that a share through the relay uses.
+var level = VoiceLevel(), peaks: [Float] = []
+for (loudness, times) in [(Float(0.05), 60), (0.9, 3), (0.05, 100), (0.002, 300)] { // Quiet speech, a shout, quiet speech, then a long pause.
+    for _ in 0..<times { var sound = (0..<4800).map { loudness * sin(Float($0) * 0.06) }; level.apply(to: &sound, count: 4800); peaks.append(sound.map(abs).max()!) }
+}
+check(peaks[59] > 0.45 && peaks[162] > 0.45, "quiet speech is made louder, also after a shout")
+check(peaks.max()! <= 1 && peaks.last! < 0.03, "a shout is not cut off, and a pause stays quiet")
+
 let host3 = ScreenHost(invite: try! ScreenInvite())
 var port3: UInt16 = 0, joined3 = false, speaking: Bool?, quiet: String?
 host3.onReady = { port3 = $0 }; host3.onJoined = { _ in joined3 = true }; host3.onVoiceFailed = { quiet = $0 }

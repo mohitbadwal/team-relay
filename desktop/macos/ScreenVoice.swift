@@ -1,3 +1,4 @@
+import Accelerate
 import AVFoundation
 
 // The sharing person's voice, one way: mono AAC-ELD, made for live calls and
@@ -86,16 +87,35 @@ final class VoiceDecoder {
     }
 }
 
-// The microphone through macOS's own voice processing: it removes noise, and
-// the person can pick Voice Isolation in the menu bar while it is on.
+// A microphone is quiet without macOS's voice processing. This follows how loud the
+// person speaks and brings it to one level, for next to no work.
+struct VoiceLevel {
+    private var loudest: Float = 0.1, gain: Float = 5
+    // Down at once, so that nothing is cut off. Up again within seconds, but only while
+    // there is speech, so that a pause does not turn into noise.
+    mutating func apply(to sound: UnsafeMutablePointer<Float>, count: Int) {
+        guard count > 0 else { return }
+        var peak: Float = 0
+        vDSP_maxmgv(sound, 1, &peak, vDSP_Length(count))
+        loudest = max(peak, peak > 0.01 ? loudest * 0.97 : loudest) // Ten times a second.
+        let next = min(12, 0.6 / max(loudest, 0.001))
+        var from = min(gain, 0.98 / max(peak, 0.001)), step = (next - from) / Float(count)
+        vDSP_vrampmul(sound, 1, &from, &step, sound, 1, vDSP_Length(count))
+        gain = next
+    }
+}
+
+// Plain by default. macOS's voice processing also removes noise, and lets the person
+// pick Voice Isolation in the menu bar, but it costs about 15 % of a CPU core on an
+// M5 Pro, against 0.3 %.
 final class Microphone {
     private let queue = DispatchQueue(label: "io.teamrelay.screen.voice", qos: .userInitiated)
-    private let onPackets: ([Data]) -> Void, onFailure: (String) -> Void
+    private let removesNoise: Bool, onPackets: ([Data]) -> Void, onFailure: (String) -> Void
     private var engine: AVAudioEngine?
     private var observer: NSObjectProtocol?
 
-    init(onPackets: @escaping ([Data]) -> Void, onFailure: @escaping (String) -> Void) {
-        self.onPackets = onPackets; self.onFailure = onFailure
+    init(removesNoise: Bool, onPackets: @escaping ([Data]) -> Void, onFailure: @escaping (String) -> Void) {
+        self.removesNoise = removesNoise; self.onPackets = onPackets; self.onFailure = onFailure
         queue.async { self.start() }
     }
     func stop() { queue.async { self.end() } }
@@ -103,16 +123,19 @@ final class Microphone {
     private func start() {
         let engine = AVAudioEngine(), input = engine.inputNode
         do {
-            try input.setVoiceProcessingEnabled(true)
+            if removesNoise { try input.setVoiceProcessingEnabled(true) }
             // Leave other sound on this Mac as loud as it is.
-            if #available(macOS 14.0, *) { input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min) }
+            if #available(macOS 14.0, *), removesNoise { input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min) }
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0, let mono = AVAudioFormat(standardFormatWithSampleRate: format.sampleRate, channels: 1), let encoder = VoiceEncoder(from: mono) else { throw screenError("This Mac has no microphone that can be used.") }
-            input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate * 0.06), format: format) { [onPackets] heard, _ in
-                // The first channel is the cleaned voice; the others are raw.
+            var level = removesNoise ? nil : VoiceLevel()
+            // Ten times a second, the least often that macOS offers here.
+            input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate * 0.1), format: format) { [onPackets] heard, _ in
+                // With voice processing the first channel is the cleaned voice; the others are raw.
                 guard let from = heard.floatChannelData, let voice = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: heard.frameLength) else { return }
                 voice.frameLength = heard.frameLength
                 voice.floatChannelData![0].update(from: from[0], count: Int(heard.frameLength))
+                level?.apply(to: voice.floatChannelData![0], count: Int(voice.frameLength))
                 let packets = encoder.encode(voice)
                 if !packets.isEmpty { onPackets(packets) }
             }
@@ -151,7 +174,7 @@ final class VoicePlayer {
         if ahead == 0, node != nil, held.isEmpty { spare = min(0.3, spare + 0.06) }
         // After a stall, or while the speaker starts, sound piles up. Skip some, so
         // that the voice does not stay late: at once when it is a lot, and otherwise
-        // one message at a time when a second never needed what was in hand.
+        // one message at a time when two seconds never needed what was in hand.
         lowest = min(lowest, ahead); judged += 1
         let late = judged >= 17 && lowest > spare + 0.04
         if judged >= 17 { judged = 0; lowest = .infinity }

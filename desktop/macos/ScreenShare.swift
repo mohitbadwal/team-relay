@@ -219,7 +219,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     private var forceKeyframe = true
     private var ended = false
     private var microphone: Microphone?
-    private var wantsVoice = false, viewerHears = false
+    private var wantsVoice = false, viewerHears = false, removesNoise = false
 
     init(invite: ScreenInvite) { self.invite = invite }
 
@@ -293,7 +293,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     // The microphone listens only while it is wanted and someone can hear it.
-    func setMicrophone(_ on: Bool) { queue.async { self.wantsVoice = on; self.updateVoice(); self.checkViewerHears() } }
+    func setMicrophone(_ on: Bool, removesNoise: Bool = false) { queue.async { self.wantsVoice = on; self.removesNoise = removesNoise; self.updateVoice(); self.checkViewerHears() } }
     // A viewer says so right after joining. An older one never does.
     private func checkViewerHears() {
         queue.asyncAfter(deadline: .now() + 3) { [weak self] in
@@ -306,7 +306,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
         let listens = wantsVoice && viewerHears && !ended
         guard listens != (microphone != nil) else { return }
         guard listens else { microphone?.stop(); microphone = nil; link?.send(.voice); return } // Empty: nothing more to play.
-        microphone = Microphone(onPackets: { [weak self] in self?.send(voice: $0) }, onFailure: { [weak self] reason in
+        microphone = Microphone(removesNoise: removesNoise, onPackets: { [weak self] in self?.send(voice: $0) }, onFailure: { [weak self] reason in
             self?.queue.async {
                 guard let self = self, self.microphone != nil else { return }
                 self.wantsVoice = false; self.updateVoice()
