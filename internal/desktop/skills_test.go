@@ -77,6 +77,11 @@ func TestUpdateSkillsReplacesOnlyWhatWasNotEdited(t *testing.T) {
 		t.Fatal("the new skill was not put beside a copy of the edited one")
 	}
 	update(false, false, false)
+	write(path(codex, "requester"), "my second words")
+	update(true, true, false)
+	if read(path(codex, "requester")+".yours") != "my own words" || read(path(codex, "requester")+".yours-2") != "my second words" {
+		t.Fatal("a second copy replaced the first")
+	}
 }
 
 func TestUpdateSkillsLeavesLinks(t *testing.T) {

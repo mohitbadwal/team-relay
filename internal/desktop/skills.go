@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 
@@ -103,7 +104,16 @@ func updateSkill(path, role string, replace bool) (updated, edited bool, err err
 		if !replace {
 			return false, true, nil
 		}
-		if err := writeSkill(path+".yours", installed); err != nil {
+		kept := path + ".yours"
+		for n := 2; ; n++ { // An earlier copy stays too.
+			if _, err := os.Lstat(kept); errors.Is(err, os.ErrNotExist) {
+				break
+			} else if err != nil {
+				return false, true, err
+			}
+			kept = fmt.Sprintf("%s.yours-%d", path, n)
+		}
+		if err := writeSkill(kept, installed); err != nil {
 			return false, true, err
 		}
 	}

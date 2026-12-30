@@ -182,9 +182,6 @@ if [ "$admin" -eq 1 ]; then
   exit 0
 fi
 
-# Skills of an earlier version, unless their owner edited them. The app says so.
-"$prefix/team-relay$suffix" app --service-config "$relay_conf_file" update-skills >/dev/null 2>&1 || :
-
 if [ "$goos" = darwin ] && [ "$headless" -eq 0 ]; then
   sh "$script_dir/scripts/build-macos-app.sh" "$prefix" "$relay_conf_file"
   if [ "$no_open" -eq 0 ]; then
@@ -193,6 +190,12 @@ if [ "$goos" = darwin ] && [ "$headless" -eq 0 ]; then
   fi
   exit 0
 fi
+
+# Skills of an earlier version, unless their owner edited them. On a Mac the app
+# does this when it opens, since only then it can tell that they changed.
+skills=$("$prefix/team-relay$suffix" app --service-config "$relay_conf_file" update-skills 2>/dev/null) || skills=
+case "$skills" in *'"updated":true'*) printf 'Updated the Team Relay skills of your agent. Start new chats to use them.\n' ;; esac
+case "$skills" in *'"edited":true'*) printf 'Left Team Relay skills that you edited as they are.\n' ;; esac
 
 show_management_steps() {
   printf 'Start receiver: "%s/team-relay%s" receiver start --config "%s"\n' "$prefix" "$suffix" "$relay_conf_file"
