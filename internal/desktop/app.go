@@ -145,6 +145,10 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		return map[string]any{"entries": entries}, nil
 	case "chats":
 		return a.chats(ctx)
+	case "update-skills":
+		return updateSkills(false)
+	case "replace-skills":
+		return updateSkills(true)
 	case "teammates":
 		relay, err := a.relay()
 		if err != nil {

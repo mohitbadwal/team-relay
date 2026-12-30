@@ -150,6 +150,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
                 }
                 if !self.enrolled || !finished || !atLogin { self.showMain() }
                 self.refresh(); self.checkNotifications()
+                if self.enrolled { self.updateSkills() }
             case .failure(let error): self.model.startProblem = error.localizedDescription; self.showMain()
             }
         }

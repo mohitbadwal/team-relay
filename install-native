@@ -191,6 +191,12 @@ if [ "$goos" = darwin ] && [ "$headless" -eq 0 ]; then
   exit 0
 fi
 
+# Skills of an earlier version, unless their owner edited them. On a Mac the app
+# does this when it opens, since only then it can tell that they changed.
+skills=$("$prefix/team-relay$suffix" app --service-config "$relay_conf_file" update-skills 2>/dev/null) || skills=
+case "$skills" in *'"updated":true'*) printf 'Updated the Team Relay skills of your agent. Start new chats to use them.\n' ;; esac
+case "$skills" in *'"edited":true'*) printf 'Left Team Relay skills that you edited as they are.\n' ;; esac
+
 show_management_steps() {
   printf 'Start receiver: "%s/team-relay%s" receiver start --config "%s"\n' "$prefix" "$suffix" "$relay_conf_file"
   printf 'View receiver logs: "%s/team-relay%s" receiver logs --follow --config "%s"\n' "$prefix" "$suffix" "$relay_conf_file"
