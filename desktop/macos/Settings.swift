@@ -278,7 +278,7 @@ func shortPath(_ path: String) -> String { (path as NSString).abbreviatingWithTi
 extension RelayApp {
     func take(_ info: [String: Any]) {
         self.info = info; enrolled = info["enrolled"] as? Bool ?? false
-        watchState()
+        downSince = Date(); watchState() // After a change to the setup the connection starts again.
         model.set(\.agent, AgentInfo(info))
         model.set(\.runtimes, (info["runtimes"] as? [[String: String]] ?? []).filter { !($0["executable"] ?? "").isEmpty }.compactMap { $0["id"] })
     }

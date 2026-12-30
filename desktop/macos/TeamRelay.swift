@@ -10,8 +10,10 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var item: NSStatusItem!
     var timer: Timer?
     var stateWatch: FolderWatch?
-    var changeWaits = false, lastChange = Date.distantPast // At most one look every 3 seconds.
+    var changeLook: DispatchWorkItem?, lastChange = Date.distantPast
+    var requestsSaved = "" // Which version of the file with the waiting requests was seen.
     var lookAgain = false // Something changed during a look.
+    var missed = false // A look failed, so what changed is not known yet.
     var peopleAsked = Date.distantPast, downSince = Date()
     var polling = false
     var running = false
@@ -93,8 +95,9 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         start(atLogin: atLogin)
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in self.refresh() }
     }
-    // An answer that is open counts as read once someone is here to read it.
-    func applicationDidBecomeActive(_ notification: Notification) { refresh() }
+    // An answer that is open counts as read once someone is here to read it, and
+    // they may come from System Settings.
+    func applicationDidBecomeActive(_ notification: Notification) { refresh(); if model.loaded { checkNotifications() } }
 
     // MARK: Hearing of changes
 
@@ -106,18 +109,23 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         stateWatch = FolderWatch(folder) { [weak self] in self?.stateChanged() }
     }
     func stateChanged() {
-        guard !changeWaits else { return }
-        changeWaits = true
-        // An agent at work saves every step, so do not look at each one.
-        DispatchQueue.main.asyncAfter(deadline: .now() + max(0.15, 3 - Date().timeIntervalSince(lastChange))) {
-            self.changeWaits = false; self.lastChange = Date(); self.refresh()
-        }
+        // A request that came or went is worth a look at once. An agent at work also
+        // saves every step, so look at those only now and then.
+        let file = try? FileManager.default.attributesOfItem(atPath: (stateWatch?.path ?? "") + "/pending_requests.json")
+        let saved = "\(file?[.systemFileNumber] ?? "") \((file?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+        let atOnce = saved != requestsSaved; requestsSaved = saved
+        guard atOnce || changeLook == nil else { return }
+        changeLook?.cancel()
+        let look = DispatchWorkItem { self.changeLook = nil; self.lastChange = Date(); self.refresh() }
+        changeLook = look
+        DispatchQueue.main.asyncAfter(deadline: .now() + (atOnce ? 0.15 : max(0.15, (busy ? 3 : 1) - Date().timeIntervalSince(lastChange))), execute: look)
     }
     var windowSeen: Bool { mainWindow?.isVisible == true && mainWindow?.occlusionState.contains(.visible) == true }
     // No file says that the receiver crashed, that its lock ended or who is online.
     var nextLook: TimeInterval {
-        if stateWatch == nil || busy { return 4 }
+        if stateWatch == nil || missed { return 4 }
         if !running { return Date().timeIntervalSince(downSince) < 60 ? 4 : 30 }
+        if busy || model.activity.contains(where: { !$0.sent && $0.working }) { return 4 }
         return windowSeen ? 30 : 60
     }
     func planLook() {
@@ -196,7 +204,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         planLook()
         guard enrolled && !setupBusy else { return }
         guard !polling else { lookAgain = true; return }
-        polling = true; watchState()
+        polling = true; missed = false; watchState()
         if windowSeen, Date().timeIntervalSince(peopleAsked) > 25 { loadPeople(); checkNotifications() }
         loadActivity() // Also with the window closed: it announces answers.
         call(["status"]) { result in
@@ -222,7 +230,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
                     if !gone.isEmpty, Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(gone)) }
                     self.pending = waiting; self.announceRequests()
                     if wasBusy && !self.busy && self.model.choosing == nil { self.opened() } // It could not be read until now.
-                case .failure: break // What was waiting still is.
+                case .failure: self.missed = true // What was waiting still is.
                 }
                 self.rebuildMenu(); self.looked()
             }
@@ -473,6 +481,10 @@ extension RelayApp {
 }
 
 extension RelayApp: NSWindowDelegate {
+    // Back in view: who is online may have changed meanwhile.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if windowSeen, Date().timeIntervalSince(peopleAsked) > 25 { refresh() }
+    }
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === viewerWindow, let viewer = screenViewer else { return }
         screenViewer = nil; viewerWindow = nil; watched = nil; viewer.stop()
@@ -482,7 +494,6 @@ extension RelayApp: NSWindowDelegate {
     func windowDidDeminiaturize(_ notification: Notification) { syncModel() }
 }
 
-// The app icon's two pointers. A template, so macOS colours it for the menu bar.
 // macOS says when a file in the folder is written. This costs nothing in between.
 final class FolderWatch {
     let path: String
@@ -504,6 +515,7 @@ final class FolderWatch {
     deinit { source.cancel() }
 }
 
+// The app icon's two pointers. A template, so macOS colours it for the menu bar.
 func menuBarLogo() -> NSImage {
     let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
         let pointer = NSBezierPath(), points: [(CGFloat, CGFloat)] = [(60, 62), (145, 126), (107, 131), (126, 165), (105, 174), (88, 138), (60, 160)]

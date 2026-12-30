@@ -1076,7 +1076,7 @@ extension RelayApp {
 
     func loadActivity() {
         call(["activity"]) { result in
-            guard case .success(let value) = result else { return }
+            guard case .success(let value) = result else { self.missed = true; self.planLook(); return }
             self.model.set(\.activity, ((value as? [String: Any])?["entries"] as? [[String: Any]] ?? []).compactMap(Activity.init))
             for item in self.model.activity where self.model.decided[item.id] != nil { self.model.decided[item.id] = nil }
             self.readOpen(); self.announceAnswers()
