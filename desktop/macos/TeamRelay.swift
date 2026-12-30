@@ -16,6 +16,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var pending: [[String: Any]] = []
     var seen = Set<String>()
     var tone: NSSound? // Kept while it plays.
+    var toldEarly = Set<String>() // Announced while they could not be answered yet.
     var info: [String: Any] = [:]
     var setupBusy = false
     var menuTracking = false
@@ -172,23 +173,17 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
                 self.polling = false
                 switch result {
                 case .success(let value):
-                    let wasBusy = self.busy; self.busy = false
-                    let records = (value as? [String: Any])?["requests"] as? [[String: Any]] ?? []
-                    let waiting = records.compactMap { $0["notice"] as? [String: Any] }.filter { $0["status"] as? String == "awaiting_approval" && self.model.decided[$0["request_id"] as? String ?? ""] == nil }
+                    // While an agent runs, requests can be seen but not answered.
+                    let value = value as? [String: Any] ?? [:], wasBusy = self.busy
+                    self.busy = value["busy"] as? Bool ?? false
+                    let waiting = (value["requests"] as? [[String: Any]] ?? []).compactMap { record in (record["notice"] as? [String: Any])?.merging(["saved_approval": record["saved_approval"] ?? ""]) { $1 } }.filter {
+                        $0["status"] as? String == "awaiting_approval" && self.model.decided[$0["request_id"] as? String ?? ""] == nil && (goDate($0["expires_at"] as? String ?? "") ?? .distantFuture) > Date()
+                    }
                     let gone = Set(self.pending.compactMap { $0["request_id"] as? String }).subtracting(waiting.compactMap { $0["request_id"] as? String })
                     if !gone.isEmpty, Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(gone)) }
                     self.pending = waiting; self.announceRequests()
-                    if wasBusy && self.model.choosing == nil { self.opened() } // It could not be read until now.
-                case .failure(let error):
-                    // The daemon intentionally locks sensitive approval reads
-                    // during execution; don't bypass that guard for the UI.
-                    self.busy = error.localizedDescription.contains("while a teammate runtime is active")
-                    // What was already waiting still is, except what now runs
-                    // under a saved approval or is too old to answer.
-                    if self.busy {
-                        let started = Set(self.model.activity.map(\.id))
-                        self.pending.removeAll { started.contains($0["request_id"] as? String ?? "") || (goDate($0["expires_at"] as? String ?? "") ?? .distantFuture) < Date() }
-                    }
+                    if wasBusy && !self.busy && self.model.choosing == nil { self.opened() } // It could not be read until now.
+                case .failure: break // What was waiting still is.
                 }
                 self.rebuildMenu()
             }
@@ -198,10 +193,10 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     func rebuildMenu() {
         syncModel()
         guard !menuTracking else { return }
-        let signature = "\(running)/\(busy)/\(pending.count)/\(enrolled)/\(screenHost != nil)/\(viewerWindow != nil ? watched?.name ?? "" : "")"
+        let signature = "\(running)/\(busy)/\(needingYou)/\(enrolled)/\(screenHost != nil)/\(viewerWindow != nil ? watched?.name ?? "" : "")"
         guard signature != menuSignature else { return }
         menuSignature = signature
-        item.button?.title = (pending.isEmpty ? "" : " \(pending.count)") + (screenHost != nil ? " Sharing" : viewerWindow != nil ? " Watching" : busy ? " Working" : "")
+        item.button?.title = (needingYou == 0 ? "" : " \(needingYou)") + (screenHost != nil ? " Sharing" : viewerWindow != nil ? " Watching" : busy ? " Working" : "")
         let menu = NSMenu()
         add(menu, "Open Team Relay", #selector(showMain))
         if let watched = watched, viewerWindow != nil { add(menu, "Show \(watched.name)’s screen", #selector(showWatched)) }

@@ -894,6 +894,12 @@ func (s *Service) ensurePreparedStandingGrant(requestID string, operation mutati
 	return operation, nil
 }
 
+// maxUnattendedAge is how old a request may be for a saved approval to start it.
+// Requests wait for hours, and nobody expects an old one to run by itself when a
+// computer wakes up. One that arrived in time and only waits for the agent to have
+// room keeps its approval: a run may take longer than this.
+const maxUnattendedAge = 30 * time.Minute
+
 func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestNotice) {
 	if notice.Status != protocol.StatusAwaitingApproval || strings.TrimSpace(notice.RequesterMemberID) == "" {
 		return
@@ -924,12 +930,23 @@ func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestN
 		s.logger.Warn("match standing approval grant failed", "request_id", notice.RequestID, "error", relayruntime.SafeSummary(err.Error()))
 		return
 	}
+	setSaved := func(saved SavedApproval) {
+		if err := s.pending.SetSaved(notice.RequestID, saved); err != nil {
+			s.logger.Warn("persist why a request waits failed", "request_id", notice.RequestID, "error", relayruntime.SafeSummary(err.Error()))
+		}
+	}
 	if !matched {
+		setSaved("")
+		return
+	}
+	if current.Saved != SavedApprovalQueued && time.Since(current.Notice.CreatedAt) > maxUnattendedAge {
+		setSaved(SavedApprovalTooOld)
 		return
 	}
 	_, err = s.allowOnceWithApprovalForNotice(ctx, current.Notice.RequestID, grant.Level, grant.GrantID, true, &current.Notice)
 	if err != nil {
 		if errors.Is(err, errReceiverBusy) {
+			setSaved(SavedApprovalQueued)
 			s.logger.Info("standing approval deferred while another teammate request runs", "request_id", notice.RequestID, "grant_id", grant.GrantID, "level", grant.Level)
 			return
 		}
