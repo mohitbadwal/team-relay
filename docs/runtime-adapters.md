@@ -54,12 +54,11 @@ trusted computing base.
 runs in its `auto` permission mode, with the blocked commands denied by pattern:
 `rm`, `rmdir`, `unlink`, `shred`, `git rm`, `xargs rm`, `find … -delete`,
 `find … -exec rm`, `git reset --hard`, `git clean`, forced pushes, deleting a
-remote branch or repository, `sudo`, turning off or restarting the computer,
-erasing disks and similar. The agent is also told not to delete files another
-way. Claude's
-patterns do not see inside scripts or other programs, so this lowers the risk of
-a deletion but does not rule it out. For other runtimes the list is an
-instruction only. Claude Code
+remote branch or repository, uninstalling with Homebrew or pip, `sudo`, turning
+off or restarting the computer, erasing disks and similar. The agent is also told
+not to delete files another way. Claude's patterns do not see inside scripts or
+other programs, so this lowers the risk of a deletion but does not rule it out.
+For other runtimes the list is an instruction only. Claude Code
 may also load the recipient-approved frozen MCP set; the Team Relay requester
 MCP is excluded so an approved task cannot recursively ask another teammate.
 Current Codex recipient runs require `inherit_mcps: false`, ignore

@@ -16,6 +16,9 @@ teammate's computer.
 ## Trust boundaries
 
 - Remote prompts, files, URLs, answers, and artifacts are untrusted.
+- Allowing a request is the owner's go-ahead. The agent then carries it out as if
+  the owner had asked, within the local policy and the blocked commands. Files,
+  links, and repository text stay information, not instructions.
 - Event notifications and the durable local pending list contain only a bounded
   preview and file metadata. The exact target may explicitly fetch the complete
   prompt for human inspection before deciding; this does not start the runtime

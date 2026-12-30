@@ -297,7 +297,7 @@ func TestRunParsesClaudeStreamAndSendsPromptOnlyOnStdin(t *testing.T) {
 	if err := json.Unmarshal(data, &capture); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(capture.Stdin, "top-secret-value") || !strings.Contains(capture.Stdin, "permission-approved request") {
+	if !strings.Contains(capture.Stdin, "top-secret-value") || !strings.Contains(capture.Stdin, "The owner of this computer has allowed it") {
 		t.Fatalf("stdin does not contain the request and contract: %q", capture.Stdin)
 	}
 	if strings.Contains(strings.Join(capture.Args, " "), "top-secret-value") {
