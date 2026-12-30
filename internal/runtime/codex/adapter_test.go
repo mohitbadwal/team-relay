@@ -425,7 +425,7 @@ func TestPostApprovalConfigReplacementCannotReachCodexChild(t *testing.T) {
 	if err := json.Unmarshal(data, &capture); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(capture.Stdin, "private-value") || !strings.Contains(capture.Stdin, "permission-approved request") {
+	if !strings.Contains(capture.Stdin, "private-value") || !strings.Contains(capture.Stdin, "The owner of this computer has allowed it") {
 		t.Fatalf("request was not delivered over stdin: %q", capture.Stdin)
 	}
 	joinedArgs := strings.Join(capture.Args, " ")

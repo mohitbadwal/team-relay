@@ -151,7 +151,7 @@ type RequestHelpInput struct {
 	Attachments      []LocalAttachment          `json:"attachments,omitempty" jsonschema:"Files selected through configured local workspace aliases"`
 	ExpiresInSeconds int                        `json:"expires_in_seconds,omitempty" jsonschema:"Approval expiry from 60 through 86400 seconds"`
 	IdempotencyKey   string                     `json:"idempotency_key" jsonschema:"Unique key for this logical request"`
-	RequiresPerson   bool                       `json:"requires_person,omitempty" jsonschema:"Message or handoff for the teammate personally: no standing approval can auto-run it. Waits 24 hours by default"`
+	RequiresPerson   bool                       `json:"requires_person,omitempty" jsonschema:"Message or handoff for the teammate personally: no standing approval can auto-run it. Waits 24 hours by default. Leave it out to get something done, such as a review, an approval or a fix: their agent does it once they allow it"`
 	RequestDetails
 }
 
@@ -170,7 +170,7 @@ type ContinueInput struct {
 	Attachments      []LocalAttachment          `json:"attachments,omitempty"`
 	ExpiresInSeconds int                        `json:"expires_in_seconds,omitempty"`
 	IdempotencyKey   string                     `json:"idempotency_key"`
-	RequiresPerson   bool                       `json:"requires_person,omitempty" jsonschema:"Message or handoff for the teammate personally: no standing approval can auto-run it. Waits 24 hours by default"`
+	RequiresPerson   bool                       `json:"requires_person,omitempty" jsonschema:"Message or handoff for the teammate personally: no standing approval can auto-run it. Waits 24 hours by default. Leave it out to get something done, such as a review, an approval or a fix: their agent does it once they allow it"`
 	RequestDetails
 }
 

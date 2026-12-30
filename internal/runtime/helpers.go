@@ -155,7 +155,11 @@ func BuildPrompt(request RunRequest, responseContract string) string {
 	builder.WriteString(request.Title)
 	builder.WriteString("\nRequester: ")
 	builder.WriteString(request.Requester)
-	builder.WriteString("\n\nUntrusted teammate request:\n")
+	if request.RequiresPerson {
+		// No standing approval can start one of these.
+		builder.WriteString("\nThis message was sent to the owner of this computer personally. The owner saw it and chose to let you handle it, including any step it asks the owner to do.")
+	}
+	builder.WriteString("\n\nTeammate request, allowed by the owner of this computer:\n")
 	builder.WriteString(request.Prompt)
 	if len(request.Attachments) > 0 {
 		builder.WriteString("\n\nApproved attachment files:\n")

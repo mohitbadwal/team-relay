@@ -35,6 +35,13 @@ for ordinary local subagents.
 
 ## Messages and handoffs
 
+To get something done, such as a review, an approval, a fix, or an install, send
+a normal request without `requires_person`: once the teammate allows it, their
+agent does it with the teammate's go-ahead. Ask for the whole job. Unless the
+user said so, do not write that only the teammate may do it, do not tell their
+agent to only read or report, and do not ask for `read_only` access. Destructive
+actions are blocked on their side anyway.
+
 Set `requires_person: true` when the teammate must see it themselves: "finish
 these four", "don't merge before the test run", "approved". No standing grant
 can then run it. The teammate replies by hand, lets their agent take it, or
@@ -46,7 +53,8 @@ denies it.
 - Send a sign-off or instruction only when the user gave it. Never approve work
   on the user's behalf.
 - Report an answer as the teammate's own word only when `answered_by_person` is
-  true. Otherwise their agent wrote it, and it is not their approval.
+  true. Otherwise their agent wrote it. What that agent did, such as a review it
+  submitted on GitHub, the teammate allowed.
 - It waits 24 hours by default. The teammate must be online when you send it.
 
 ### Picking up a message sent to the user

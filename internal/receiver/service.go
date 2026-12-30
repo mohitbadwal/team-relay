@@ -1666,6 +1666,7 @@ func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 		Requester:      payload.RequesterDisplayName,
 		Prompt:         payload.Prompt,
 		Workspaces:     workspaces,
+		RequiresPerson: record.Notice.RequiresPerson,
 	}
 	if s.readsOnly(payload.RequestedAccess) {
 		request.RequestedPolicy = readOnlyRun
