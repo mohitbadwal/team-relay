@@ -115,6 +115,7 @@ struct PetScene: Equatable {
     var asleep = false, holding = Pet.Holding.nothing
     var request: String?      // Opened by a click.
     var title = "", detail = "" // Said once, when it arrives or when this changes.
+    var quiet = false         // This person turned such notifications off.
 }
 
 final class PetState: ObservableObject {
@@ -162,7 +163,7 @@ final class PetWindow {
         self.state = state; self.click = click
         panel = NSPanel(contentRect: NSRect(origin: .zero, size: PetWindow.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false; panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
-        panel.sharingType = .none // Not in a picture or a call.
+        panel.sharingType = .none // Newer versions of macOS may still show it in a call.
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         panel.contentView = NSHostingView(rootView: PetView(state: state, open: click))
     }
@@ -170,7 +171,8 @@ final class PetWindow {
     private func settle() { state.talking = false; panel.level = NSWindow.Level(Int(CGWindowLevelForKey(.desktopIconWindow)) + 1); panel.orderFrontRegardless() }
     private func talk() {
         quiet?.cancel()
-        guard !state.scene.title.isEmpty else { settle(); return }
+        guard !leaving else { return }
+        guard !state.scene.title.isEmpty, !state.scene.quiet else { settle(); return }
         state.talking = true; panel.level = .floating; panel.orderFrontRegardless()
         let quiet = DispatchWorkItem { [weak self] in self?.settle() }
         self.quiet = quiet; DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: quiet)
@@ -182,20 +184,21 @@ final class PetWindow {
         walk(to: point) { [weak self] in self?.talk() }
     }
     func move(to point: NSPoint) { if !state.walking && !leaving && panel.frame.origin != point { panel.setFrameOrigin(point) } }
-    func leave(to point: NSPoint?) {
-        guard !leaving else { return }
+    func leave(to point: NSPoint?, then done: @escaping () -> Void) {
         leaving = true; quiet?.cancel(); state.talking = false
-        guard let point = point else { close(); return }
-        walk(to: point) { self.close() }
+        guard let point = point else { close(); done(); return }
+        walk(to: point) { self.close(); done() }
     }
     var view: NSView? { panel.contentView }
+    var frame: NSRect { panel.frame }
+    var shown: Bool { panel.isVisible }
     func close() { quiet?.cancel(); panel.orderOut(nil) }
     private func walk(to point: NSPoint, then done: @escaping () -> Void) {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { panel.setFrameOrigin(point); done(); return }
         state.walking = true
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = min(3.5, max(1, abs(point.x - panel.frame.minX) / 380)); context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            panel.animator().setFrameOrigin(point)
+            panel.animator().setFrame(NSRect(origin: point, size: panel.frame.size), display: true) // Its origin alone does not animate.
         }, completionHandler: { [state] in state.walking = false; done() })
     }
 }
@@ -205,6 +208,7 @@ final class PetWindow {
 final class PetScreen {
     static let own = "own", most = 3 // Visitors at once; the list has the rest.
     private(set) var windows: [String: PetWindow] = [:]
+    private(set) var leaving: [PetWindow] = [] // Still walking off.
     private var started = false
     var ground: NSRect { NSScreen.screens.first?.visibleFrame ?? .zero }
 
@@ -213,20 +217,20 @@ final class PetScreen {
         var scenes: [(String, PetScene)] = []
         let sent = model.activity.filter(\.sent)
         if let back = sent.first(where: { $0.unread && $0.finished != nil }) {
-            scenes.append((own, PetScene(pet: mine.pet, holding: back.status == "completed" ? .answer : .nothing, request: back.id, title: back.headline, detail: back.title)))
+            scenes.append((own, PetScene(pet: mine.pet, holding: back.status == "completed" ? .answer : .nothing, request: back.id, title: back.headline, detail: back.title, quiet: !model.app.wants("notifyAnswers"))))
         } else if !model.running || !sent.contains(where: { $0.finished == nil }) { // Otherwise it is out with a request.
             scenes.append((own, PetScene(pet: mine.pet, asleep: !model.running || model.pause != nil)))
         }
         guard model.running else { return scenes }
-        func pet(_ agent: String, _ name: String) -> Pet? { (model.people.first { $0.id == agent } ?? model.people.first { agent.isEmpty && $0.name == name })?.pet }
+        let asks = model.app.wants("notifyAsks") // Also of teammates who went offline while they wait.
         var guests: [(String, PetScene)] = []
         for item in model.incoming where !model.later(item) && model.pause == nil {
-            guard let pet = pet(item.agent, item.name) else { continue }
-            guests.append((item.id, PetScene(pet: pet, holding: .note, request: item.id, title: item.isScreen ? "\(item.name) wants to show you a screen" : item.title, detail: "From \(item.name)" + (item.queued ? ", starts when your agent has room" : ""))))
+            guard let pet = model.looks[item.agent] else { continue }
+            guests.append((item.id, PetScene(pet: pet, holding: .note, request: item.id, title: item.isScreen ? "\(item.name) wants to show you a screen" : item.title, detail: "From \(item.name)" + (item.queued ? ", starts when your agent has room" : ""), quiet: !asks)))
         }
         for item in model.activity where !item.sent && item.finished == nil {
-            guard let pet = pet("", item.requester) else { continue }
-            guests.append((item.id, PetScene(pet: pet, request: item.id, title: "Your agent is working for \(item.requester)", detail: item.title)))
+            guard let pet = model.looks[item.requester] else { continue }
+            guests.append((item.id, PetScene(pet: pet, request: item.id, title: "Your agent is working for \(item.requester)", detail: item.title, quiet: !asks)))
         }
         return scenes + guests.prefix(most)
     }
@@ -235,8 +239,10 @@ final class PetScreen {
         let home = NSPoint(x: ground.maxX - size.width - 8, y: ground.minY)
         let right = NSPoint(x: ground.maxX + 4, y: home.y), left = NSPoint(x: ground.minX - size.width - 4, y: home.y)
         for (id, window) in windows where !scenes.contains(where: { $0.id == id }) {
-            window.leave(to: !visible || model.pet?.off != false ? nil : id == PetScreen.own ? right : left); windows[id] = nil
+            windows[id] = nil; leaving.append(window)
+            window.leave(to: !visible || model.pet?.off != false ? nil : id == PetScreen.own ? right : left) { [weak self] in self?.leaving.removeAll { $0 === window } }
         }
+        if !visible { leaving.forEach { $0.close() }; leaving = [] }
         for (place, entry) in scenes.filter({ $0.id != PetScreen.own }).enumerated() { put(entry, NSPoint(x: home.x - CGFloat(place + 1) * (size.width - 60), y: home.y), from: left, open) }
         // Its first look after the app starts is no news.
         if let mine = scenes.first(where: { $0.id == PetScreen.own }) { put(mine, home, from: started ? right : nil, open) }

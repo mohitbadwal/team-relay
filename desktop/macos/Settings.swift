@@ -326,7 +326,7 @@ extension RelayApp {
                 case .success:
                     UserDefaults.standard.set(true, forKey: "setupCompleted")
                     self.model.notice = Notice(title: "You’re connected", detail: "To ask a teammate, start a new chat in \(self.model.agent.name) and say “Find my teammates using Team Relay”.")
-                    done(); self.checkNotifications()
+                    done(); self.checkNotifications(); self.loadPet()
                 case .failure(let error):
                     if self.enrolled { self.model.settingsTab = .agent; self.model.place = .settings }
                     self.showError(error.localizedDescription)

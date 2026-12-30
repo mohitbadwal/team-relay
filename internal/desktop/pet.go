@@ -62,12 +62,12 @@ func (a app) pet(ctx context.Context, args []string) (any, error) {
 	}
 	// What it wears follows its person every month. Its animal and color stay, so
 	// that teammates always know it.
-	if pet.From == "habits" && (change == "habits" || now.Sub(pet.MadeAt) > habitDays*24*time.Hour) {
+	if pet.From == "habits" && !pet.Off && (change == "habits" || now.Sub(pet.MadeAt) > habitDays*24*time.Hour) {
 		found, err := readHabits(now)
 		if err == nil {
 			animal, why := pet.Look.Animal, pet.Why
 			pet.Look, pet.Why = found.dress(pet.Look)
-			if change == "" {
+			if change != "habits" {
 				pet.Look.Animal = animal
 				pet.Why = append(why[:min(1, len(why))], pet.Why[1:]...)
 			}
@@ -337,21 +337,12 @@ func countChat(path string, since time.Time) (habits, bool) {
 	lines.Buffer(make([]byte, 1<<16), 64<<20) // Pictures are saved in one line.
 	for lines.Scan() {
 		line := lines.Bytes()
-		if bytes.Contains(line, []byte(`"entrypoint":"sdk-cli"`)) {
+		if bytes.Contains(line, []byte(`"entrypoint":"sdk-cli"`)) || bytes.Contains(line, []byte(`"originator":"codex_exec"`)) {
 			return habits{}, false // A one-shot run, such as a teammate's request.
 		}
-		for _, pattern := range []*regexp.Regexp{claudeTool, codexTool} {
-			if pattern == claudeTool && !bytes.Contains(line, []byte(`"tool_use"`)) || pattern == codexTool && !bytes.Contains(line, []byte(`tool_call"`)) && !bytes.Contains(line, []byte(`"function_call"`)) {
-				continue
-			}
-			for _, match := range pattern.FindAllSubmatch(line, -1) {
-				found.tool(string(match[1]))
-			}
-		}
-		if bytes.Contains(line, []byte(`"type":"web_search_call"`)) {
-			found.lookups++
-		}
-		if helper || !bytes.Contains(line, []byte(`"user"`)) || bytes.Contains(line, []byte(`"type":"tool_result"`)) {
+		uses := bytes.Contains(line, []byte(`"tool_use"`)) || bytes.Contains(line, []byte(`_call"`))
+		asks := !helper && bytes.Contains(line, []byte(`"user"`)) && !bytes.Contains(line, []byte(`"type":"tool_result"`))
+		if !uses && !asks {
 			continue
 		}
 		var entry struct {
@@ -363,7 +354,19 @@ func countChat(path string, since time.Time) (habits, bool) {
 				Role string `json:"role"`
 			} `json:"payload"`
 		}
-		if json.Unmarshal(line, &entry) != nil || entry.IsMeta || entry.Timestamp.Before(since) ||
+		// An old chat that is used again has old lines too.
+		if json.Unmarshal(line, &entry) != nil || entry.Timestamp.Before(since) {
+			continue
+		}
+		for _, pattern := range []*regexp.Regexp{claudeTool, codexTool} {
+			for _, match := range pattern.FindAllSubmatch(line, -1) {
+				found.tool(string(match[1]))
+			}
+		}
+		if entry.Payload.Type == "web_search_call" {
+			found.lookups++
+		}
+		if !asks || entry.IsMeta ||
 			entry.Type != "user" && !(entry.Type == "response_item" && entry.Payload.Type == "message" && entry.Payload.Role == "user") {
 			continue
 		}

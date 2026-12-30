@@ -1039,7 +1039,11 @@ func matchesAgent(card protocol.AgentCard, query AgentQuery) bool {
 		return true
 	}
 	haystack := []string{card.DisplayName, card.DeviceName, card.Runtime.ID, card.Runtime.DisplayName}
-	haystack = append(haystack, card.Capabilities...)
+	for _, capability := range card.Capabilities {
+		if !strings.HasPrefix(capability, protocol.CapabilityPet) {
+			haystack = append(haystack, capability)
+		}
+	}
 	haystack = append(haystack, card.WorkspaceAliases...)
 	for _, value := range haystack {
 		if strings.Contains(strings.ToLower(value), need) {

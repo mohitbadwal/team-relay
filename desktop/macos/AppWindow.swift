@@ -169,6 +169,7 @@ final class AppModel: ObservableObject {
     @Published var pause: Pause? // Set while this person takes no requests.
     @Published var reminders: [String: Date] = [:] // Requests to be reminded of, and when.
     @Published var pet: OwnPet?
+    var looks: [String: Pet] = [:] // The last known pet of each teammate, by agent and by name.
     @Published var notice: Notice?   // Something ended; stays until dismissed.
     @Published var place: Place? { didSet { if place != oldValue { app.opened() } } }
     @Published var settingsTab = SettingsTab.general
@@ -294,7 +295,7 @@ private struct Sidebar: View {
             if !later.isEmpty { Section("Later") { ForEach(later) { item in row(.request(item.id), item.name, item.isScreen ? "Wants to show you a screen" : item.title, "Reminds you at \(clock(model.reminders[item.id] ?? Date()))") } } }
             if !working.isEmpty { Section("Working now") { ForEach(working) { row(.request($0.id), $0.requester, $0.title, $0.sent ? "\($0.requester)’s agent, for you" : "Your agent, for \($0.requester)", spins: true) } } }
             if !waiting.isEmpty || !queued.isEmpty { Section("Waiting") {
-                ForEach(queued) { row(.request($0.id), $0.name, $0.title, "\($0.name), starts by itself" + (model.pause == nil ? "" : " after your pause")) }
+                ForEach(queued) { row(.request($0.id), $0.name, $0.title, "\($0.name), starts by itself") }
                 ForEach(waiting) { row(.request($0.id), $0.requester, $0.title, "For \($0.requester) to \($0.forPerson ? "answer" : "allow it")") }
             } }
             Section("People") {
@@ -538,7 +539,7 @@ private struct ApprovePane: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 10) {
-                if item.queued { Text("You allowed \(item.name) before, so this starts by itself when your agent has finished its current work\(model.pause == nil ? "" : " and you take requests again").").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } else if model.busy { AfterThisRun() } else if !replying { summary.fixedSize(horizontal: false, vertical: true) }
+                if item.queued { Text("You allowed \(item.name) before, so this starts by itself when your agent has finished its current work.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } else if model.busy { AfterThisRun() } else if !replying { summary.fixedSize(horizontal: false, vertical: true) }
                 HStack {
                     Button("Decline") { model.app.decline(item.id) }.disabled(model.busy)
                     Button(replying ? "Let my agent answer" : "Reply myself") { replying.toggle() }
@@ -1141,6 +1142,7 @@ extension RelayApp {
             self.model.set(\.people, self.agents.map {
                 Person(id: $0["agent_id"] as? String ?? "", name: $0["display_name"] as? String ?? "Teammate", device: $0["device_name"] as? String ?? "", online: $0["online"] as? Bool ?? false, paused: $0["accepting_requests"] as? Bool == false, pet: Pet(capabilities: $0["capabilities"]))
             }.sorted { ($0.online ? 0 : 1, $0.name, $0.id) < ($1.online ? 0 : 1, $1.name, $1.id) })
+            for person in self.model.people { self.model.looks[person.id] = person.pet; self.model.looks[person.name] = person.pet }
             self.syncModel(); self.showPets()
         }
     }

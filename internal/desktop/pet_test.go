@@ -30,7 +30,7 @@ func TestHabitsAreCountedFromTimesAndToolNames(t *testing.T) {
 		return fmt.Sprintf(`{"type":"user","message":{"content":"say \"type\":\"user\""},"timestamp":%q}`, time.Date(2026, 12, day, hour, 5, 0, 0, time.Local).UTC().Format(time.RFC3339))
 	}
 	tool := func(name string) string {
-		return `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t","name":"` + name + `","input":{}}]}}`
+		return `{"type":"assistant","timestamp":"2026-12-12T09:00:00Z","message":{"content":[{"type":"tool_use","id":"t","name":"` + name + `","input":{}}]}}`
 	}
 	var evenings []string
 	for day := 10; day < 20; day++ {
@@ -43,9 +43,11 @@ func TestHabitsAreCountedFromTimesAndToolNames(t *testing.T) {
 	write("a/two.jsonl", evenings...)
 	write("a/one/subagents/x.jsonl", user(12, 9), tool("Edit"))
 	write("a/relay.jsonl", user(12, 9), `{"type":"assistant","entrypoint":"sdk-cli"}`)
+	write("a/relay-codex.jsonl", `{"type":"session_meta","payload":{"originator":"codex_exec"}}`, user(12, 9), tool("Edit"))
+	write("a/old.jsonl", strings.Replace(tool("WebSearch"), "2026-12", "2026-06", 1))
 	write("a/codex.jsonl", `{"timestamp":"`+time.Date(2026, 12, 12, 19, 0, 0, 0, time.Local).UTC().Format(time.RFC3339)+`","type":"response_item","payload":{"type":"message","role":"user"}}`,
-		`{"type":"response_item","payload":{"type":"custom_tool_call","status":"completed","call_id":"c","name":"apply_patch","input":""}}`,
-		`{"type":"response_item","payload":{"type":"function_call","name":"spawn_agent","arguments":"{}"}}`)
+		`{"timestamp":"2026-12-12T09:00:00Z","type":"response_item","payload":{"type":"custom_tool_call","status":"completed","call_id":"c","name":"apply_patch","input":""}}`,
+		`{"timestamp":"2026-12-12T09:00:00Z","type":"response_item","payload":{"type":"function_call","name":"spawn_agent","arguments":"{}"}}`)
 
 	found := countHabits([]string{folder, filepath.Join(folder, "missing")}, now)
 	if found.messages != 41 || found.hours[19] != 21 || found.hours[20] != 20 || len(found.days) != 10 || found.changes != 3 || found.lookups != 2 || found.helpers != 1 {
@@ -123,6 +125,20 @@ func TestPetKeepsItsAnimalAndColor(t *testing.T) {
 	}
 	// A month later only what it wears and its markings may change.
 	made.Look.Animal, made.Look.Wears, made.MadeAt = "owl", "scarf", time.Now().AddDate(0, -2, 0)
+	if err := receiver.WritePet(a.settings.StateDir, made); err != nil {
+		t.Fatal(err)
+	}
+	if on := pet("on"); on.Look.Animal != "owl" {
+		t.Fatalf("turning pets on changed the animal: %+v", on)
+	}
+	made.Off = true
+	if err := receiver.WritePet(a.settings.StateDir, made); err != nil {
+		t.Fatal(err)
+	}
+	if off := pet(); off.Look != made.Look || !off.MadeAt.Equal(made.MadeAt) {
+		t.Fatalf("chats were read while pets are off: %+v", off)
+	}
+	made.Off = false
 	if err := receiver.WritePet(a.settings.StateDir, made); err != nil {
 		t.Fatal(err)
 	}

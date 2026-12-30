@@ -12,11 +12,8 @@ import (
 	"time"
 
 	"github.com/mohitbadwal/team-relay/internal/privatefs"
+	"github.com/mohitbadwal/team-relay/internal/protocol"
 )
-
-// petCapability carries a pet's look to teammates. Relays pass capabilities on
-// unread, so this works with one that knows nothing about pets.
-const petCapability = "pet:"
 
 var (
 	PetAnimals  = []string{"cat", "fox", "bunny", "bear", "owl", "frog"}
@@ -24,7 +21,8 @@ var (
 	PetWears    = []string{"scarf", "bow", "cap", "glasses", "flower", "bandana", "headphones"}
 )
 
-// PetLook is all that teammates learn of a pet. Color and Accent are hues.
+// PetLook is all that teammates learn of a pet. It travels as a capability, which a
+// relay passes on unread, so this works with one that knows nothing about pets. Color and Accent are hues.
 type PetLook struct {
 	Animal  string `json:"animal"`
 	Marking string `json:"marking"`
@@ -39,14 +37,14 @@ func (l PetLook) valid() bool {
 }
 
 func (l PetLook) capability() string {
-	return fmt.Sprintf("%s%s:%s:%s:%d:%d", petCapability, l.Animal, l.Marking, l.Wears, l.Color, l.Accent)
+	return fmt.Sprintf("%s%s:%s:%s:%d:%d", protocol.CapabilityPet, l.Animal, l.Marking, l.Wears, l.Color, l.Accent)
 }
 
 // PetOf finds the look among an agent's capabilities.
 func PetOf(capabilities []string) (PetLook, bool) {
 	for _, capability := range capabilities {
 		parts := strings.Split(capability, ":")
-		if len(parts) != 6 || parts[0]+":" != petCapability {
+		if len(parts) != 6 || parts[0]+":" != protocol.CapabilityPet {
 			continue
 		}
 		color, colorErr := strconv.Atoi(parts[4])

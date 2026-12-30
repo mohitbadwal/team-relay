@@ -1321,7 +1321,12 @@ func (s *Service) recoverOperationLocked(ctx context.Context, requestID, convers
 			return nil
 		}
 		if operation.Decision == protocol.DecisionAllowOnce && operation.ApprovalLevel.standing() && s.paused() {
-			return nil // The relay has no decision yet, so it waits like the others.
+			// The relay has no decision yet, so it waits like the others. An old one
+			// asks again after the pause.
+			if record, ok := s.pending.Get(requestID); ok && time.Since(record.Notice.CreatedAt) > maxUnattendedAge {
+				return s.mutations.Remove(requestID)
+			}
+			return nil
 		}
 		if operation.Decision == protocol.DecisionAllowOnce {
 			if authorityErr := s.requireCurrentApprovalAuthority(operation); authorityErr != nil {
