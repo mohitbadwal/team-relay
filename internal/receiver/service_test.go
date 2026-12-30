@@ -495,7 +495,7 @@ func TestExecutionPayloadMustMatchApprovedPendingNoticeBeforeMarkRunning(t *test
 			}
 			putBoundApprovalClaim(t, service, notice, "agent_recipient")
 
-			service.execute(context.Background(), notice.RequestID, true)
+			service.execute(context.Background(), context.Background(), notice.RequestID)
 
 			relay.mu.Lock()
 			markedClaim := relay.markedClaim
@@ -572,7 +572,7 @@ func TestApprovedNoticeBindingSurvivesMutablePendingAndPayloadReplacement(t *tes
 		t.Fatal(err)
 	}
 
-	service.execute(context.Background(), originalNotice.RequestID, true)
+	service.execute(context.Background(), context.Background(), originalNotice.RequestID)
 
 	relay.mu.Lock()
 	order := append([]string(nil), relay.order...)
@@ -621,7 +621,7 @@ func TestLegacyAuthorityBoundMutationWithoutApprovedNoticeNeverExecutes(t *testi
 		t.Fatal(err)
 	}
 	service.approvalAuthority = ApprovalAuthority{Fingerprint: "authority-test", RecipientAgentID: "agent_recipient"}
-	service.execute(context.Background(), notice.RequestID, true)
+	service.execute(context.Background(), context.Background(), notice.RequestID)
 	relay.mu.Lock()
 	order := append([]string(nil), relay.order...)
 	relay.mu.Unlock()
