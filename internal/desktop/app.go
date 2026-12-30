@@ -111,6 +111,8 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 			return nil, err
 		}
 		return map[string]string{"text": output.String()}, nil
+	case "click":
+		return a.click(ctx, in)
 	case "doctor", "pending", "inspect", "approve", "reply", "deny", "approval-grants", "revoke-approval-grant", "stop-request", "activity-read", "activity-remove", "pause", "resume":
 		var stdin io.Reader
 		if args[0] == "reply" {
@@ -131,7 +133,7 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 			// The person may know who is waiting. Reading a whole request and
 			// deciding stay locked until the run ends.
 			requests, err := receiver.ReadPending(a.settings.StateDir)
-			return map[string]any{"requests": requests, "busy": true}, err
+			return map[string]any{"requests": requests, "busy": true, "locked": true}, err
 		}
 		if err != nil {
 			return nil, err
@@ -409,25 +411,66 @@ func (a app) healthy(ctx context.Context) bool {
 	return a.controlStatus(ctx, "/health") == http.StatusOK
 }
 
+// click passes on what the person did in the app, which the app signed. So it
+// also works while an agent runs.
+func (a app) click(ctx context.Context, in io.Reader) (any, error) {
+	payload, err := io.ReadAll(io.LimitReader(in, 4<<20))
+	var signed receiver.SignedClick
+	var click receiver.Click
+	if err != nil || json.Unmarshal(payload, &signed) != nil || json.Unmarshal([]byte(signed.Click), &click) != nil || len(click.Action) == 0 {
+		return nil, errors.New("invalid click")
+	}
+	status, answer, err := a.control(ctx, http.MethodPost, "/v1/click", payload)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("the connection on this computer did not answer: %w", err)
+	case status == http.StatusNotFound || status == http.StatusLocked:
+		// An older receiver, or one that began a run before it met this app. The
+		// unsigned way works whenever no agent runs.
+		form, err := json.Marshal(map[string]string{"answer": click.Answer})
+		if err != nil {
+			return nil, err
+		}
+		return a.action(ctx, click.Action, bytes.NewReader(form))
+	case status < 200 || status > 299:
+		var refused struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(answer, &refused) != nil || refused.Error == "" {
+			refused.Error = fmt.Sprintf("the connection on this computer answered HTTP %d", status)
+		}
+		return nil, errors.New(refused.Error)
+	}
+	var value any
+	err = json.Unmarshal(answer, &value)
+	return value, err
+}
+
 // controlStatus asks the running receiver and returns its HTTP status, or 0.
 func (a app) controlStatus(ctx context.Context, path string) int {
+	status, _, _ := a.control(ctx, http.MethodGet, path, nil)
+	return status
+}
+
+func (a app) control(ctx context.Context, method, path string, body []byte) (int, []byte, error) {
 	token, err := privatefs.ReadFile(filepath.Join(a.settings.StateDir, "control.token"))
 	if err != nil {
-		return 0
+		return 0, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+a.settings.ControlAddress+path, nil)
+	req, err := http.NewRequestWithContext(ctx, method, "http://"+a.settings.ControlAddress+path, bytes.NewReader(body))
 	if err != nil {
-		return 0
+		return 0, nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
 	local := http.Client{Timeout: controlTimeout, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer local.CloseIdleConnections()
 	response, err := local.Do(req)
 	if err != nil {
-		return 0
+		return 0, nil, err
 	}
 	defer response.Body.Close()
-	return response.StatusCode
+	answer, err := io.ReadAll(io.LimitReader(response.Body, 4<<20))
+	return response.StatusCode, answer, err
 }
 
 func command(ctx context.Context, in io.Reader, executable string, args ...string) ([]byte, error) {

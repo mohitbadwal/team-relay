@@ -35,7 +35,7 @@ func TestPauseTakesNoRequestsUntilItEnds(t *testing.T) {
 	}
 	r.mustStart("first")
 
-	if _, err := r.service.Pause(time.Hour); err != nil {
+	if _, err := r.service.Pause(context.Background(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	r.mustAdvertise(false)
@@ -63,7 +63,7 @@ func TestPauseTakesNoRequestsUntilItEnds(t *testing.T) {
 
 func TestPauseEndsByItselfAndStaysWhenItCannotBeRead(t *testing.T) {
 	r := newParallelReceiver(t, relayruntime.PolicyReadOnly)
-	if _, err := r.service.Pause(50 * time.Millisecond); err != nil {
+	if _, err := r.service.Pause(context.Background(), 50*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}
 	if !r.service.paused() {
@@ -73,7 +73,7 @@ func TestPauseEndsByItselfAndStaysWhenItCannotBeRead(t *testing.T) {
 	if !r.service.currentHeartbeat().AcceptingRequests {
 		t.Fatal("still paused after its end")
 	}
-	if pause, err := r.service.Pause(0); err != nil || pause.Until != nil || !r.service.paused() {
+	if pause, err := r.service.Pause(context.Background(), 0); err != nil || pause.Until != nil || !r.service.paused() {
 		t.Fatalf("pause without an end = %+v, %v", pause, err)
 	}
 	if err := os.WriteFile(pausePath(r.service.stateDir()), []byte("{"), 0o600); err != nil {
@@ -85,7 +85,7 @@ func TestPauseEndsByItselfAndStaysWhenItCannotBeRead(t *testing.T) {
 	if err := r.service.Resume(); err != nil || r.service.paused() {
 		t.Fatalf("cannot resume: %v", err)
 	}
-	if _, err := r.service.Pause(maxPause + time.Minute); err == nil {
+	if _, err := r.service.Pause(context.Background(), maxPause+time.Minute); err == nil {
 		t.Fatal("a pause of more than a week was accepted")
 	}
 }
@@ -112,7 +112,7 @@ func TestPauseHoldsBackASavedApprovalThatIsSentAgain(t *testing.T) {
 		t.Fatal("no decision was left to send again")
 	}
 	r.relay.decide = nil
-	if _, err := r.service.Pause(time.Hour); err != nil {
+	if _, err := r.service.Pause(context.Background(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.service.recoverOperation(context.Background(), "late", "conv_2", protocol.StatusAwaitingApproval); err != nil {
@@ -135,7 +135,7 @@ func TestPauseCannotBeShortenedDuringARun(t *testing.T) {
 	r.mustStart("first")
 	pause := func(duration time.Duration, want error) {
 		t.Helper()
-		if _, err := r.service.Pause(duration); !errors.Is(err, want) {
+		if _, err := r.service.Pause(context.Background(), duration); !errors.Is(err, want) {
 			t.Fatalf("pause for %s = %v, want %v", duration, err, want)
 		}
 	}
@@ -149,6 +149,10 @@ func TestPauseCannotBeShortenedDuringARun(t *testing.T) {
 	}
 	pause(time.Hour, errPauseShortened)
 	pause(0, nil)
+	if _, err := r.service.Pause(context.WithValue(context.Background(), personKey{}, true), time.Minute); err != nil {
+		t.Fatalf("the person cannot shorten their pause: %v", err)
+	}
+	pause(time.Hour, nil)
 	r.end("first")
 	pause(time.Minute, nil)
 }
@@ -172,7 +176,7 @@ func TestARequestThatWaitedForRoomAsksAfterALongPause(t *testing.T) {
 	r.relay.mu.Lock()
 	r.relay.inbox.Requests = []protocol.RequestNotice{record.Notice}
 	r.relay.mu.Unlock()
-	if _, err := r.service.Pause(0); err != nil {
+	if _, err := r.service.Pause(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
 	r.service.maybeAutoApprove(context.Background(), record.Notice)
@@ -185,4 +189,24 @@ func TestARequestThatWaitedForRoomAsksAfterALongPause(t *testing.T) {
 	if record, _ := r.pending.Get("next"); record.Saved != SavedApprovalTooOld {
 		t.Fatalf("the person is not told why it asks: %+v", record)
 	}
+}
+
+func TestWhatThePersonAllowedStillRunsDuringAPause(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("next", "conv_1", "alice"))
+	person := context.WithValue(context.Background(), personKey{}, true)
+	r.arrive("first")
+	if _, err := r.service.Approve(person, "first", ApprovalLevelAskAlways); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("first")
+	r.arrive("next")
+	if _, err := r.service.Approve(person, "next", ApprovalLevelAskAlways); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.service.Pause(person, 0); err != nil {
+		t.Fatal(err)
+	}
+	r.end("first")
+	r.mustStart("next")
+	r.end("next")
 }

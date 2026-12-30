@@ -35,7 +35,7 @@ type ApprovalController interface {
 	Stop(string) error
 	ReadActivityEntries([]string) error
 	RemoveActivityEntries([]string) error
-	Pause(time.Duration) (Pause, error)
+	Pause(context.Context, time.Duration) (Pause, error)
 	Resume() error
 }
 
@@ -47,6 +47,7 @@ type ControlServer struct {
 	address    string
 	tokenHash  [32]byte
 	controller ApprovalController
+	clicks     clickGuard
 	server     *http.Server
 }
 
@@ -63,6 +64,7 @@ func NewControlServer(address, token string, controller ApprovalController) (*Co
 	control := &ControlServer{address: address, tokenHash: sha256.Sum256([]byte(token)), controller: controller}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", control.authorize(control.health))
+	mux.HandleFunc("POST /v1/click", control.authorize(control.click))
 	mux.HandleFunc("GET /v1/pending", control.authorize(control.listPending))
 	mux.HandleFunc("GET /v1/requests/{request_id}/proposal", control.authorize(control.inspectProposal))
 	mux.HandleFunc("POST /v1/requests/{request_id}/allow-once", control.authorize(control.allowOnce))
@@ -126,16 +128,21 @@ func (s *ControlServer) authorize(next http.HandlerFunc) http.HandlerFunc {
 		// this preview. Refuse every sensitive control read/mutation while it is
 		// active so merely reading the bearer cannot immediately expose or alter
 		// another teammate request. Health remains available to supervisors, and
-		// stopping the active run or pausing only ever means less work. Resuming
-		// stays locked, and Pause refuses to shorten a pause.
-		if r.Pattern != "GET /health" && r.Pattern != "POST /v1/requests/{request_id}/stop" && r.Pattern != "POST /v1/pause" {
-			if reporter, ok := s.controller.(controlBusyReporter); ok && reporter.ControlBusy() {
-				writeControlError(w, http.StatusLocked, "local approval control is unavailable while a teammate runtime is active")
-				return
-			}
+		// stopping the active run or pausing only ever means less work: Pause refuses
+		// to shorten a pause for anyone but the person. A click checks for itself
+		// that the person's app signed it.
+		open := r.Pattern == "GET /health" || r.Pattern == "POST /v1/requests/{request_id}/stop" || r.Pattern == "POST /v1/pause" || r.Pattern == "POST /v1/click"
+		if !open && !byPerson(r.Context()) && s.busy() {
+			writeControlError(w, http.StatusLocked, "local approval control is unavailable while a teammate runtime is active")
+			return
 		}
 		next(w, r)
 	}
+}
+
+func (s *ControlServer) busy() bool {
+	reporter, ok := s.controller.(controlBusyReporter)
+	return ok && reporter.ControlBusy()
 }
 
 func (s *Service) ControlBusy() bool { return s.hasActiveExecution() }
@@ -145,7 +152,7 @@ func (s *ControlServer) health(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *ControlServer) listPending(w http.ResponseWriter, _ *http.Request) {
-	writeControlJSON(w, http.StatusOK, map[string]any{"requests": s.controller.Pending(), "observed_at": time.Now().UTC()})
+	writeControlJSON(w, http.StatusOK, map[string]any{"requests": s.controller.Pending(), "busy": s.busy(), "observed_at": time.Now().UTC()})
 }
 
 func (s *ControlServer) inspectProposal(w http.ResponseWriter, r *http.Request) {
@@ -310,7 +317,7 @@ func (s *ControlServer) pause(w http.ResponseWriter, r *http.Request) {
 		writeControlError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	pause, err := s.controller.Pause(time.Duration(input.Minutes) * time.Minute)
+	pause, err := s.controller.Pause(r.Context(), time.Duration(input.Minutes)*time.Minute)
 	if errors.Is(err, errPauseShortened) {
 		writeControlError(w, http.StatusLocked, err.Error())
 		return

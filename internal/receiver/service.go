@@ -88,6 +88,7 @@ type Service struct {
 	runCtx       context.Context
 	running      bool
 	active       map[string]context.CancelFunc
+	waiting      map[string]context.CancelFunc // Those of them that are allowed but have not begun.
 	sentChanged  chan struct{}
 	pauseChanged chan struct{}
 	activeWG     sync.WaitGroup
@@ -197,6 +198,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 		interval:            config.HeartbeatInterval,
 		logger:              config.Logger,
 		active:              make(map[string]context.CancelFunc),
+		waiting:             make(map[string]context.CancelFunc),
 		sentChanged:         make(chan struct{}, 1),
 		pauseChanged:        make(chan struct{}, 1),
 		approvalFingerprint: approvalFingerprint,
@@ -572,9 +574,10 @@ func (s *Service) allowOnceWithApprovalForNotice(ctx context.Context, requestID 
 		return record.Notice.Status, s.recoverOperationLocked(ctx, requestID, record.Notice.ConversationID, record.Notice.Status)
 	}
 	_, hasPreparedOperation := s.mutations.Get(requestID)
-	// While a run is active, only an approval saved before it can start another
-	// one. A new decision has to wait, because that run could be making it.
-	if !hasPreparedOperation && s.hasActiveExecution() && (matchedNotice == nil || !s.hasRoomBeside(record.Notice)) {
+	// While a run is active, only the person's own app or an approval saved before
+	// it can start another one. Any other decision could come from that run. What
+	// the person allows waits for room by itself, see execute.
+	if !hasPreparedOperation && s.hasActiveExecution() && !byPerson(ctx) && (matchedNotice == nil || !s.hasRoomBeside(record.Notice)) {
 		return protocol.StatusAwaitingApproval, errReceiverBusy
 	}
 	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionAllowOnce, level, grantID, grantPersisted, "")
@@ -635,8 +638,11 @@ func (s *Service) ApproveWith(ctx context.Context, requestID string, level Appro
 	if !ok || record.Notice.Status != protocol.StatusAwaitingApproval {
 		return ApprovalResult{}, fmt.Errorf("request %q is not awaiting approval", requestID)
 	}
-	if s.hasActiveExecution() {
+	if s.hasActiveExecution() && !byPerson(ctx) {
 		return ApprovalResult{}, errReceiverBusy
+	}
+	if s.answers(record.Notice.ConversationID) {
+		return ApprovalResult{}, errors.New("your agent is still working in this conversation; wait until it finishes before you choose another place for it")
 	}
 	undo, err := s.controller.Choose(ctx, record.Notice.ConversationID, choice, s.readsOnly(record.Notice.RequestedAccess))
 	if err != nil {
@@ -686,7 +692,7 @@ func (s *Service) Reply(ctx context.Context, requestID, answer string) error {
 	}
 	// An active runtime shares this user's identity and must not be able to
 	// speak as the person.
-	if s.hasActiveExecution() {
+	if s.hasActiveExecution() && !byPerson(ctx) {
 		return errReceiverBusy
 	}
 	operation, _, err := s.prepareDecision(record.Notice, protocol.DecisionAllowOnce, ApprovalLevelAskAlways, "", false, answer)
@@ -722,7 +728,7 @@ func (s *Service) approveLocked(ctx context.Context, requestID string, level App
 	// control surface to broaden approval for a different pending request. This
 	// is defense in depth for the preview; complete protection still requires
 	// child-process identity/filesystem isolation.
-	if s.hasActiveExecution() && !s.hasActiveRequest(requestID) {
+	if s.hasActiveExecution() && !s.hasActiveRequest(requestID) && !byPerson(ctx) {
 		return ApprovalResult{}, errReceiverBusy
 	}
 	if err := s.validateNotice(record.Notice); err != nil {
@@ -989,6 +995,18 @@ func (s *Service) hasRoomBeside(notice protocol.RequestNotice) bool {
 		}
 	}
 	return true
+}
+
+// answers reports whether a request of this conversation runs or is about to.
+func (s *Service) answers(conversationID string) bool {
+	s.runMu.RLock()
+	defer s.runMu.RUnlock()
+	for requestID := range s.active {
+		if record, ok := s.pending.Get(requestID); ok && record.Notice.ConversationID == conversationID {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) hasActiveRequest(requestID string) bool {
@@ -1535,8 +1553,8 @@ func (s *Service) startExecution(requestID string, status protocol.RequestStatus
 		return nil
 	}
 	executionCtx, cancel := context.WithCancel(s.runCtx)
-	alone := len(s.active) == 0
-	s.active[requestID] = cancel
+	waitCtx, stopWaiting := context.WithCancel(executionCtx)
+	s.active[requestID], s.waiting[requestID] = cancel, stopWaiting
 	s.activeWG.Add(1)
 	s.runMu.Unlock()
 	go func() {
@@ -1544,14 +1562,29 @@ func (s *Service) startExecution(requestID string, status protocol.RequestStatus
 		defer func() {
 			s.runMu.Lock()
 			delete(s.active, requestID)
+			delete(s.waiting, requestID)
 			s.runMu.Unlock()
+			cancel()
 		}()
-		s.execute(executionCtx, requestID, alone)
+		s.execute(executionCtx, waitCtx, requestID)
 	}()
 	return nil
 }
 
-func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
+// begin ends the waiting and reports whether no other request has begun.
+func (s *Service) begin(requestID string) (alone bool) {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
+	delete(s.waiting, requestID)
+	for other := range s.active {
+		if _, waits := s.waiting[other]; !waits && other != requestID {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) execute(ctx, waitCtx context.Context, requestID string) {
 	operation, ok := s.mutations.Get(requestID)
 	if !ok {
 		s.logger.Error("load durable execution claim failed", "request_id", requestID, "error", "operation is missing")
@@ -1583,6 +1616,34 @@ func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 	} else if chosen != nil {
 		place = *chosen
 	}
+	notice := record.Notice
+	show := func(status protocol.RequestStatus) {
+		s.recordActivity(requestID, true, func(entry *ActivityEntry) {
+			entry.Requester, entry.Title, entry.Status = notice.RequesterDisplayName, notice.Title, status
+			entry.StartedAt, entry.FinishedAt, entry.Error, entry.Steps = time.Now().UTC(), nil, "", nil // A retry starts afresh.
+			entry.Approval, entry.Context = operation.ApprovalLevel, notice.Context
+			if operation.Reply == "" {
+				entry.Runtime, entry.WorkDir, entry.Policy = place.RuntimeID, place.WorkDir, string(s.controller.ConfiguredPolicy().Mode)
+				if s.readsOnly(notice.RequestedAccess) {
+					entry.Policy = string(relayruntime.PolicyReadOnly)
+				}
+			}
+		})
+	}
+	alone := false
+	if operation.Reply == "" && !operation.Stopped {
+		// It stays accepted until it has room, so nothing is lost if the receiver
+		// stops meanwhile.
+		if !strings.HasPrefix(notice.PromptPreview, protocol.ScreenInvitePrefix) {
+			show(protocol.StatusAccepted)
+		}
+		if release, err := s.controller.reserve(waitCtx, notice.ConversationID); err == nil {
+			defer release()
+		} else if !s.wasStopped(requestID) {
+			return
+		}
+		alone = s.begin(requestID)
+	}
 	executionClaimID := operation.ExecutionClaimID
 	payload, err := s.client.FetchExecution(ctx, requestID)
 	if err != nil {
@@ -1609,17 +1670,7 @@ func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 	}
 	// A screen-share invitation carries a key and is not work to look back on.
 	if !strings.HasPrefix(payload.Prompt, protocol.ScreenInvitePrefix) {
-		s.recordActivity(requestID, true, func(entry *ActivityEntry) {
-			entry.Requester, entry.Title, entry.Status = payload.RequesterDisplayName, payload.Title, protocol.StatusRunning
-			entry.StartedAt, entry.FinishedAt, entry.Error, entry.Steps = time.Now().UTC(), nil, "", nil // A retry starts afresh.
-			entry.Approval, entry.Context = operation.ApprovalLevel, record.Notice.Context
-			if operation.Reply == "" {
-				entry.Runtime, entry.WorkDir, entry.Policy = place.RuntimeID, place.WorkDir, string(s.controller.ConfiguredPolicy().Mode)
-				if s.readsOnly(payload.RequestedAccess) {
-					entry.Policy = string(relayruntime.PolicyReadOnly)
-				}
-			}
-		})
+		show(protocol.StatusRunning)
 	}
 	if operation.Reply != "" {
 		// Nothing runs, so go straight to the prepared result. A crash on either
@@ -1715,7 +1766,7 @@ func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 			request.ReturnDirectory = sandbox.ReturnDirectory
 		}
 	}
-	result, err := s.controller.Execute(ctx, request, relayruntime.EventSinkFunc(func(_ context.Context, event relayruntime.Event) error {
+	result, err := s.controller.run(ctx, request, relayruntime.EventSinkFunc(func(_ context.Context, event relayruntime.Event) error {
 		s.logger.Info("recipient runtime progress", "request_id", requestID, "event", event.Type, "tool", event.Tool, "summary", event.Summary)
 		if event.Detail != "" {
 			s.recordActivity(requestID, false, func(entry *ActivityEntry) {

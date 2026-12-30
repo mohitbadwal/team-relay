@@ -36,7 +36,7 @@ type fakeApprovalController struct {
 	removed   []string
 }
 
-func (f *fakeApprovalController) Pause(time.Duration) (Pause, error) {
+func (f *fakeApprovalController) Pause(context.Context, time.Duration) (Pause, error) {
 	f.paused = true
 	return Pause{}, f.pauseErr
 }

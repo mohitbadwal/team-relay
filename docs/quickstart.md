@@ -283,8 +283,9 @@ optional `"session_id"`, `POST /v1/requests/{request_id}/reply` with JSON
 `{ "answer": "..." }`,
 `GET /v1/approval-grants`, and `DELETE /v1/approval-grants/{grant_id}`.
 While a teammate runtime is active, every authenticated control endpoint except
-`/health` returns HTTP `423 Locked`; health remains available to a local
-supervisor. This narrows the same-user exposure window but is not a security
+`/health`, stopping a run and `/v1/click` returns HTTP `423 Locked`. The Mac app
+sends what its person clicks to `/v1/click`, signed with a key that only the app
+has; see the [security model](security-model.md). This narrows the same-user exposure window but is not a security
 boundary against a hostile child or a process it leaves running.
 
 The requester cannot request, select, or see approval grants. A missing or

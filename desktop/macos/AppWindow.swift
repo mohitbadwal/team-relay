@@ -135,6 +135,7 @@ struct Activity: Identifiable, Equatable {
         let agent = ["claude-code": "Claude Code", "codex": "Codex"][runtime] ?? "Your agent"
         if byPerson { return "You replied yourself." }
         let allowed = approval == "ask_always" ? "You allowed it once. " : "Your saved approval allowed it. "
+        if status == "accepted" { return allowed + "It starts by itself as soon as \(agent) has room." }
         guard let finished = finished else { return allowed + "\(agent) is working on it." }
         if status == "cancelled" { return allowed + "It was cancelled before \(agent) finished." }
         if status == "failed" { return allowed + "\(agent) did not finish." }
@@ -154,6 +155,7 @@ final class AppModel: ObservableObject {
     @Published var enrolled = false
     @Published var running = false
     @Published var busy = false
+    @Published var locked = false // Nothing can be decided until the agent is free.
     @Published var people: [Person] = []
     @Published var peopleLoaded = false
     @Published var problem: String?  // Why teammates could not be listed.
@@ -186,7 +188,7 @@ final class AppModel: ObservableObject {
     @Published var activity: [Activity] = []
     unowned let app: RelayApp
     init(app: RelayApp) { self.app = app }
-    var canForget: Bool { running && !busy } // The receiver keeps the list, and locks while an agent runs.
+    var canForget: Bool { running && !locked } // The receiver keeps the list.
     func later(_ item: Incoming) -> Bool { reminders[item.id] != nil }
     func set<T: Equatable>(_ key: ReferenceWritableKeyPath<AppModel, T>, _ value: T) { if self[keyPath: key] != value { self[keyPath: key] = value } }
 }
@@ -242,7 +244,7 @@ struct MainView: View {
     private var nothing: some View {
         VStack(spacing: 4) {
             Text(model.people.isEmpty ? "No teammates yet" : "Nothing selected").font(.title3.weight(.semibold))
-            Text(model.busy ? "Your agent is working. New requests show here when it finishes." : model.people.isEmpty ? "Teammates appear on the left once they connect. To add someone, ask your admin for an invitation." : "Choose a request or a person on the left.")
+            Text(model.people.isEmpty ? "Teammates appear on the left once they connect. To add someone, ask your admin for an invitation." : "Choose a request or a person on the left.")
                 .foregroundStyle(.secondary).multilineTextAlignment(.center)
         }.frame(maxWidth: 340).frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -290,9 +292,9 @@ private struct Sidebar: View {
         List(selection: Binding(get: { model.place }, set: { if let place = $0 { model.place = place } })) {
             if !needsYou.isEmpty { Section("Needs you") { ForEach(needsYou) { row(.request($0.id), $0.name, $0.isScreen ? "Wants to show you a screen" : $0.title, $0.name + ($0.about.isEmpty ? "" : ", " + $0.about)) } } }
             if !later.isEmpty { Section("Later") { ForEach(later) { item in row(.request(item.id), item.name, item.isScreen ? "Wants to show you a screen" : item.title, "Reminds you at \(clock(model.reminders[item.id] ?? Date()))") } } }
-            if !working.isEmpty { Section("Working now") { ForEach(working) { row(.request($0.id), $0.requester, $0.title, $0.sent ? "\($0.requester)’s agent, for you" : "Your agent, for \($0.requester)", spins: true) } } }
+            if !working.isEmpty { Section("Working now") { ForEach(working) { row(.request($0.id), $0.requester, $0.title, $0.sent ? "\($0.requester)’s agent, for you" : $0.status == "accepted" ? "For \($0.requester), starts by itself" : "Your agent, for \($0.requester)", spins: $0.sent || $0.status != "accepted") } } }
             if !waiting.isEmpty || !queued.isEmpty { Section("Waiting") {
-                ForEach(queued) { row(.request($0.id), $0.name, $0.title, "\($0.name), starts by itself" + (model.pause == nil ? "" : " after your pause")) }
+                ForEach(queued) { row(.request($0.id), $0.name, $0.title, "\($0.name), starts by itself") }
                 ForEach(waiting) { row(.request($0.id), $0.requester, $0.title, "For \($0.requester) to \($0.forPerson ? "answer" : "allow it")") }
             } }
             Section("People") {
@@ -421,8 +423,6 @@ private struct Facts: View {
     }
 }
 
-// The receiver takes no decision while an agent runs, so that a teammate's run
-// cannot approve anything itself.
 private struct RemindMenu: View {
     @ObservedObject var model: AppModel
     let item: Incoming
@@ -442,13 +442,15 @@ private struct RemindMenu: View {
 struct ResumeButton: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        // Like every decision, this waits: a teammate's run must not undo the pause.
-        Button("Resume") { model.app.resume() }.disabled(model.busy).help(model.busy ? "You can resume when your agent has finished its current work." : "Take requests again")
+        // Only this app may undo the pause during a run, not the run itself.
+        Button("Resume") { model.app.resume() }.disabled(model.locked).help(model.locked ? "You can resume when your agent has finished its current work." : "Take requests again")
     }
 }
 
+// The receiver takes no decision that a teammate's run could have made. It learns
+// to know this app while nothing runs, so this shows only until then.
 private struct AfterThisRun: View {
-    var body: some View { Text("Your agent is working on another request. You can choose here when it finishes.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    var body: some View { Text("Your agent was already working when you opened Team Relay. This once, you can choose only when it finishes.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
 }
 
 private struct ApprovePane: View {
@@ -484,7 +486,7 @@ private struct ApprovePane: View {
         if continues != nil || !once && proposal?.continues == nil { return base }
         return base + [copies ? chat?.id ?? "" : "new", runtime, folder]
     }
-    private var ready: Bool { !model.busy && proposal != nil && (continues != nil || project != nil && (!copies || chat != nil)) }
+    private var ready: Bool { !model.locked && proposal != nil && (continues != nil || project != nil && (!copies || chat != nil)) }
     private func settle() {
         guard project == nil, let projects = model.projects else { return }
         runtime = model.agent.runtime
@@ -495,7 +497,7 @@ private struct ApprovePane: View {
         Pane(title: item.title, detail: (item.forPerson ? "\(item.name) sent this to you" : "\(item.name) wants to ask your agent") + (item.sent.map { ", " + clock($0) } ?? "")) {
             Quote(text: proposal?.prompt ?? item.preview + (item.preview.utf8.count < 240 ? "" : "…"), person: item.name)
             // The preview is cut short, so nobody may allow it unread.
-            if proposal == nil && !model.busy {
+            if proposal == nil && !model.locked {
                 if let problem = model.unreadable[item.id] {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         VStack(alignment: .leading, spacing: 1) { Text("This is only the start of the request").fontWeight(.semibold); Text("The rest could not be loaded, so you can’t allow it yet. \(problem)").foregroundStyle(.secondary).textSelection(.enabled) }
@@ -536,14 +538,17 @@ private struct ApprovePane: View {
             }
         } footer: {
             VStack(alignment: .leading, spacing: 10) {
-                if item.queued { Text("You allowed \(item.name) before, so this starts by itself when your agent has finished its current work\(model.pause == nil ? "" : " and you take requests again").").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } else if model.busy { AfterThisRun() } else if !replying { summary.fixedSize(horizontal: false, vertical: true) }
+                if item.queued { Text("You allowed \(item.name) before, so this starts by itself when your agent has finished its current work.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } else if model.locked { AfterThisRun() } else if !replying {
+                    summary.fixedSize(horizontal: false, vertical: true)
+                    if model.busy { Text("Your agent is working on something else. This runs at the same time, or starts by itself as soon as there is room.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+                }
                 HStack {
-                    Button("Decline") { model.app.decline(item.id) }.disabled(model.busy)
+                    Button("Decline") { model.app.decline(item.id) }.disabled(model.locked)
                     Button(replying ? "Let my agent answer" : "Reply myself") { replying.toggle() }
                     RemindMenu(model: model, item: item)
                     Spacer()
                     if replying {
-                        Button("Send reply") { model.app.decide(item.id, ["reply", item.id], input: ["answer": reply]) }.buttonStyle(.borderedProminent).disabled(model.busy || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Send reply") { model.app.decide(item.id, ["reply", item.id], input: ["answer": reply]) }.buttonStyle(.borderedProminent).disabled(model.locked || reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     } else {
                         // Never plain Return: this may open while someone types.
                         Button(once || !level.hasSuffix("always") || level == "ask_always" ? "Allow" : "Always allow") { model.app.decide(item.id, approval) }
@@ -653,15 +658,15 @@ private struct InvitePane: View {
     var body: some View {
         Pane(title: "\(item.name) wants to show you a screen", detail: "") {
             Text("It opens in its own window. \(item.name) sees where you point. You can’t click or type on their Mac.")
-            if model.busy && !joining { AfterThisRun() }
+            if model.locked && !joining { AfterThisRun() }
             if joining { ProgressView("Connecting. This can take up to 20 seconds on another network.").controlSize(.small) }
         } footer: {
             HStack {
-                if joining { Button("Cancel") { model.app.cancelJoin() } } else { Button("Decline") { model.app.decline(item.id) }.disabled(model.busy) }
+                if joining { Button("Cancel") { model.app.cancelJoin() } } else { Button("Decline") { model.app.decline(item.id) }.disabled(model.locked) }
                 Spacer()
                 Toggle("Share my microphone", isOn: $model.wantsMicrophone).toggleStyle(.checkbox).padding(.trailing, 8).disabled(joining)
                     .help("\(item.name) hears you once you join. You can turn it off at any time.")
-                Button("Join") { model.app.open(item.id) }.buttonStyle(.borderedProminent).disabled(model.busy || model.connecting != nil)
+                Button("Join") { model.app.open(item.id) }.buttonStyle(.borderedProminent).disabled(model.locked || model.connecting != nil)
             }
         }
     }
@@ -676,7 +681,7 @@ private struct ActivityPane: View {
     var body: some View {
         Pane(title: item.title, detail: (item.sent ? "You asked \(item.requester), " : "\(item.requester) asked, ") + clock(item.started)) {
             if let asked = model.proposals[item.id]?.prompt { Quote(text: asked, person: item.requester) }
-            HStack(spacing: 7) { if item.working { ProgressView().controlSize(.small) }; Text(item.summary).fontWeight(.semibold) }
+            HStack(spacing: 7) { if item.working && (item.sent || item.status != "accepted") { ProgressView().controlSize(.small) }; Text(item.summary).fontWeight(.semibold) }
             Facts(facts: [("About", item.about)] + (item.sent || item.folder.isEmpty ? [] : [("Folder", shortPath(item.folder)), ("Access", item.policy == "read_only" ? "Read-only" : "Could change files and run commands")]))
             if !item.error.isEmpty { Text(verbatim: item.error).textSelection(.enabled) }
             else if !item.answer.isEmpty { Text(formatted(item.answer)).lineSpacing(2).textSelection(.enabled) }
@@ -1115,7 +1120,7 @@ extension RelayApp {
 
     var needingYou: Int { model.incoming.filter { !$0.queued && !model.later($0) }.count }
     func syncModel() {
-        model.set(\.enrolled, enrolled); model.set(\.running, running); model.set(\.busy, busy); model.set(\.pause, pause)
+        model.set(\.enrolled, enrolled); model.set(\.running, running); model.set(\.busy, busy); model.set(\.locked, locked); model.set(\.pause, pause)
         model.set(\.incoming, pending.map(Incoming.init))
         if model.place == nil, let first = model.incoming.first.map({ Place.request($0.id) }) ?? model.people.first.map({ Place.person($0.id) }) { model.place = first }
         if let window = viewerWindow, let watched = watched { model.set(\.watching, Watching(name: watched.name, minimized: window.isMiniaturized, viaRelay: watched.viaRelay, microphone: watched.microphone)) } else { model.set(\.watching, nil) }
@@ -1231,10 +1236,10 @@ extension RelayApp {
             let new = seen.insert(item.id).inserted, kind = item.isScreen ? "screen" : "request"
             guard wants("notifyAsks") else { continue }
             if new {
-                if busy { toldEarly.insert(item.id) }
+                if locked { toldEarly.insert(item.id) }
                 tellPerson(item.id, item.isScreen ? "\(item.name) wants to show you a screen" : item.forPerson ? "\(item.name) sent you a message" : "\(item.name) is asking your agent",
-                    (item.isScreen ? "" : item.title + "\n") + (busy ? "You can answer when your agent finishes its current work." : item.isScreen ? "Join to see it" : ""), kind: kind, canAnswer: !busy)
-            } else if !busy && toldEarly.remove(item.id) != nil { tellPerson(item.id, "You can answer \(item.name) now", item.title, kind: kind) }
+                    (item.isScreen ? "" : item.title + "\n") + (locked ? "You can answer when your agent finishes its current work." : item.isScreen ? "Join to see it" : ""), kind: kind, canAnswer: !locked)
+            } else if !locked && toldEarly.remove(item.id) != nil { tellPerson(item.id, "You can answer \(item.name) now", item.title, kind: kind) }
         }
     }
     func remind(_ id: String, at: Date?) {
@@ -1322,7 +1327,7 @@ extension RelayApp {
         if Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [id]) }
         call(action, input: input) { result in
             if case .failure(let error) = result {
-                // Back in the list now: while an agent runs, it cannot be read again.
+                // Back in the list now: while locked, it cannot be read again.
                 if !self.pending.contains(where: { $0["request_id"] as? String == id }) { self.pending.insert(notice, at: min(index, self.pending.count)) }
                 self.model.decided[id] = nil; self.rebuildMenu(); self.showError(error.localizedDescription)
             } else { self.model.drafts[id] = nil }
