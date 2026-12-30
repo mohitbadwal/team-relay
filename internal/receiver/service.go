@@ -1719,17 +1719,21 @@ func (s *Service) execute(ctx context.Context, requestID string, alone bool) {
 	if result.Session != nil {
 		s.recordActivity(requestID, true, func(entry *ActivityEntry) { entry.SessionID = result.Session.OpaqueID })
 	}
-	var resultFiles []protocol.AttachmentInput
-	if sandbox != nil && request.ReturnDirectory != "" {
-		resultFiles, err = s.artifacts.CollectResults(sandbox)
-		if err != nil {
-			s.submitFailure(ctx, requestID, executionClaimID, err)
-			return
-		}
-	}
 	answer := relayruntime.RedactSensitiveText(result.FinalText)
 	if answer != result.FinalText {
 		s.logger.Warn("recipient result contained credential-shaped text and was redacted", "request_id", requestID)
+	}
+	var resultFiles []protocol.AttachmentInput
+	if sandbox != nil && request.ReturnDirectory != "" {
+		resultFiles, err = s.artifacts.CollectResults(sandbox)
+		if err != nil { // The work is done, so its answer still counts.
+			s.logger.Warn("returned files were not sent", "request_id", requestID, "error", relayruntime.SafeSummary(err.Error()))
+			note := "\n\nTeam Relay sent none of the returned files: " + relayruntime.SafeSummary(err.Error())
+			if room := relayruntime.MaxFinalTextBytes - len(note); len(answer) > room {
+				answer = strings.ToValidUTF8(answer[:room], "")
+			}
+			resultFiles, answer = nil, answer+note
+		}
 	}
 	resultPayload := protocol.ResultPayload{ExecutionClaimID: executionClaimID, State: protocol.StatusCompleted, Answer: answer, ResultFiles: resultFiles}
 	if err := s.prepareAndSubmitResult(ctx, operation, resultPayload); errors.Is(err, errStopped) {

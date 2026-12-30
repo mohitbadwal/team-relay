@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -129,23 +130,68 @@ func Diagnostic(data []byte) string {
 }
 
 func ScanJSONLines(reader io.Reader, fn func(json.RawMessage) error) error {
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 64*1024), MaxEventLineBytes)
-	for scanner.Scan() {
-		line := append([]byte(nil), scanner.Bytes()...)
-		if len(strings.TrimSpace(string(line))) == 0 {
-			continue
+	buffered := bufio.NewReaderSize(reader, 64*1024)
+	for {
+		line, readErr := readJSONLine(buffered)
+		// Provider CLIs occasionally print non-JSON notices. Ignore these
+		// rather than forwarding potentially sensitive raw output.
+		if json.Valid(line) {
+			if err := fn(json.RawMessage(line)); err != nil {
+				return err
+			}
 		}
-		if !json.Valid(line) {
-			// Provider CLIs occasionally print non-JSON notices. Ignore these
-			// rather than forwarding potentially sensitive raw output.
-			continue
-		}
-		if err := fn(json.RawMessage(line)); err != nil {
-			return err
+		if errors.Is(readErr, io.EOF) {
+			return nil
+		} else if readErr != nil {
+			return readErr
 		}
 	}
-	return scanner.Err()
+}
+
+// readJSONLine reads one line and cuts its long strings short, so that a picture
+// in the output of an agent neither ends the run nor fills the memory. The rest
+// stays valid JSON. A string is cut only after more characters than an answer may
+// have bytes, so an answer that was cut is still refused as too long. A line that
+// is too long even then comes back empty.
+func readJSONLine(reader *bufio.Reader) ([]byte, error) {
+	const afterBackslash = 5 // More than the four digits of a \u escape.
+	var line []byte
+	inString, tooLong := false, false
+	characters, escape := 0, 0
+	for {
+		next, err := reader.ReadByte()
+		if err != nil || next == '\n' {
+			if tooLong {
+				line = nil
+			}
+			return line, err
+		}
+		if !inString {
+			inString, characters = next == '"', 0
+		} else {
+			switch {
+			case escape == afterBackslash && next == 'u':
+				escape = 4
+			case escape == afterBackslash:
+				escape = 0
+			case escape > 0:
+				escape--
+			case next == '"':
+				inString = false
+			default:
+				characters++
+				if next == '\\' {
+					escape = afterBackslash
+				}
+			}
+			if inString && characters > MaxFinalTextBytes+1 {
+				continue
+			}
+		}
+		if tooLong = tooLong || len(line) >= MaxEventLineBytes; !tooLong {
+			line = append(line, next)
+		}
+	}
 }
 
 func BuildPrompt(request RunRequest, responseContract string) string {
@@ -182,7 +228,7 @@ func BuildPrompt(request RunRequest, responseContract string) string {
 	if request.ReturnDirectory != "" {
 		builder.WriteString("\nPlace only finished deliverables directly in this return directory: ")
 		builder.WriteString(request.ReturnDirectory)
-		builder.WriteString("\nMention every returned filename in the final answer.")
+		builder.WriteString("\nMention every returned filename in the final answer. At most five files with 2 MiB in total can be sent. For anything larger, name its path in the final answer instead.")
 	}
 	if request.WorktreeRoot != "" {
 		builder.WriteString("\n\nAnother teammate request may be working in the same projects right now. Before you change anything in a Git repository, including its branch, make your own copy of it with `git worktree add` in a new folder inside this directory: ")

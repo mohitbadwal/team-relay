@@ -330,6 +330,17 @@ func TestRunRepeatsMCPPreflightImmediatelyBeforeChildLaunch(t *testing.T) {
 	}
 }
 
+func TestPictureInTheOutputDoesNotEndTheRun(t *testing.T) {
+	t.Setenv("RUNTIME_ADAPTER_TEST_CODEX_HELPER", "1")
+	t.Setenv("RUNTIME_ADAPTER_TEST_CODEX_MODE", "picture") // One line of 8 MiB.
+	result, err := newCodexHelperAdapter(t, codexPolicyWithoutMCPs(t)).Run(context.Background(), relayruntime.RunRequest{
+		RequestID: "req_picture", ConversationID: "conv_picture", Prompt: "draw",
+	}, nil)
+	if err != nil || result.FinalText != "There are 42 files." || result.Usage.OutputTokens != 12 {
+		t.Fatalf("Run() = %#v, %v", result, err)
+	}
+}
+
 func newCodexHelperAdapter(t *testing.T, policy relayruntime.Policy) *Adapter {
 	t.Helper()
 	adapter, err := New(Config{
@@ -525,6 +536,9 @@ func TestCodexHelperProcess(t *testing.T) {
 		_ = os.WriteFile(path, capture, 0o600)
 	}
 	fmt.Println(`{"type":"thread.started","thread_id":"codex-session-1"}`)
+	if mode == "picture" {
+		fmt.Printf(`{"type":"item.completed","item":{"id":"item_0","type":"image_generation","result":"%s","status":"completed"}}`+"\n", strings.Repeat("iVBORw0K", 1<<20))
+	}
 	fmt.Println(`{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"rm -rf TOKEN=private-value","status":"in_progress"}}`)
 	fmt.Println(`{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"rm -rf TOKEN=private-value","exit_code":0,"status":"completed"}}`)
 	fmt.Println(`{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"There are 42 files."}}`)
