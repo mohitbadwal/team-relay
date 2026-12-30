@@ -17,6 +17,7 @@ import (
 
 type fakeApprovalController struct {
 	paused    bool
+	pauseErr  error
 	busy      bool
 	requests  []PendingRecord
 	proposal  protocol.ProposalPayload
@@ -37,7 +38,7 @@ type fakeApprovalController struct {
 
 func (f *fakeApprovalController) Pause(time.Duration) (Pause, error) {
 	f.paused = true
-	return Pause{}, nil
+	return Pause{}, f.pauseErr
 }
 func (f *fakeApprovalController) Resume() error            { f.paused = false; return nil }
 func (f *fakeApprovalController) ControlBusy() bool        { return f.busy }
@@ -317,6 +318,11 @@ func TestControlServerStopsARunAndChangesActivity(t *testing.T) {
 	if code := call("/v1/pause", "local-secret", `{"minutes":60}`); code != http.StatusOK || !controller.paused {
 		t.Fatalf("pause while running = %d", code)
 	}
+	controller.pauseErr = errPauseShortened
+	if code := call("/v1/pause", "local-secret", `{"minutes":1}`); code != http.StatusLocked {
+		t.Fatalf("shortening a pause while running = %d", code)
+	}
+	controller.pauseErr = nil
 	if code := call("/v1/pause", "local-secret", `{"minutes":99999}`); code != http.StatusBadRequest {
 		t.Fatalf("a pause without an end in sight = %d", code)
 	}

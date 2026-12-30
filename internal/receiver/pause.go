@@ -16,6 +16,8 @@ import (
 // an end lasts until the person resumes.
 const maxPause = 7 * 24 * time.Hour
 
+var errPauseShortened = errors.New("a pause cannot be shortened while a teammate's request runs")
+
 // Pause is that this device takes no new requests. Its person can still ask
 // others. Until is nil when it lasts until they resume.
 type Pause struct {
@@ -61,7 +63,8 @@ func (s *Service) paused() bool {
 }
 
 // Pause stops new requests for a while, or until Resume when duration is zero.
-// Work that is already running goes on.
+// Work that is already running goes on, and cannot bring the end closer: its agent
+// may be able to reach this.
 func (s *Service) Pause(duration time.Duration) (Pause, error) {
 	if duration < 0 || duration > maxPause {
 		return Pause{}, errors.New("a pause lasts at most 7 days, or until you resume")
@@ -78,6 +81,12 @@ func (s *Service) Pause(duration time.Duration) (Pause, error) {
 	// A saved approval must not start a request after this returns.
 	s.approvalDecisionMu.Lock()
 	defer s.approvalDecisionMu.Unlock()
+	if pause.Until != nil && s.hasActiveExecution() {
+		current, err := ReadPause(s.stateDir())
+		if err != nil || current != nil && (current.Until == nil || pause.Until.Before(*current.Until)) {
+			return Pause{}, errPauseShortened
+		}
+	}
 	if err := privatefs.AtomicWriteFile(pausePath(s.stateDir()), data, 0o600); err != nil {
 		return Pause{}, fmt.Errorf("save pause: %w", err)
 	}

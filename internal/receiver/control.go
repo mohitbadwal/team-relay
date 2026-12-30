@@ -127,7 +127,7 @@ func (s *ControlServer) authorize(next http.HandlerFunc) http.HandlerFunc {
 		// active so merely reading the bearer cannot immediately expose or alter
 		// another teammate request. Health remains available to supervisors, and
 		// stopping the active run or pausing only ever means less work. Resuming
-		// stays locked.
+		// stays locked, and Pause refuses to shorten a pause.
 		if r.Pattern != "GET /health" && r.Pattern != "POST /v1/requests/{request_id}/stop" && r.Pattern != "POST /v1/pause" {
 			if reporter, ok := s.controller.(controlBusyReporter); ok && reporter.ControlBusy() {
 				writeControlError(w, http.StatusLocked, "local approval control is unavailable while a teammate runtime is active")
@@ -311,6 +311,10 @@ func (s *ControlServer) pause(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pause, err := s.controller.Pause(time.Duration(input.Minutes) * time.Minute)
+	if errors.Is(err, errPauseShortened) {
+		writeControlError(w, http.StatusLocked, err.Error())
+		return
+	}
 	if err != nil {
 		writeControlError(w, http.StatusInternalServerError, err.Error())
 		return

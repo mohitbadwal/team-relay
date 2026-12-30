@@ -132,8 +132,8 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     }
     func planLook() {
         timer?.invalidate()
-        // Also when a pause ends or a reminder is due.
-        let due = (Array(model.reminders.values) + [pause?.until].compactMap { $0 }).map { $0.timeIntervalSinceNow + 0.5 }.min() ?? .infinity
+        // Also when a pause ends or a reminder is due. One that is due but cannot be told yet waits for a normal look.
+        let due = (Array(model.reminders.values) + [pause?.until].compactMap { $0 }).filter { $0 > Date() }.map { $0.timeIntervalSinceNow + 0.5 }.min() ?? .infinity
         let next = Timer(timeInterval: max(0.5, min(nextLook, due)), repeats: false) { [weak self] _ in self?.refresh() }
         next.tolerance = next.timeInterval / 10
         RunLoop.main.add(next, forMode: .common); timer = next
@@ -281,7 +281,9 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     }
 
     @objc func iconClicked() {
-        if let first = pending.first?["request_id"] as? String { model.place = .request(first) }
+        // The oldest that needs an answer, else the oldest.
+        let waiting = pending.map(Incoming.init)
+        if let first = waiting.first(where: { !$0.queued && !model.later($0) }) ?? waiting.first { model.place = .request(first.id) }
         showMain()
     }
     @objc func pauseHour() { change(["pause", "60"]) }

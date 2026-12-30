@@ -2,6 +2,7 @@ package receiver
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -86,5 +87,102 @@ func TestPauseEndsByItselfAndStaysWhenItCannotBeRead(t *testing.T) {
 	}
 	if _, err := r.service.Pause(maxPause + time.Minute); err == nil {
 		t.Fatal("a pause of more than a week was accepted")
+	}
+}
+
+// The decision is written down before the relay hears it, so a dropped connection
+// leaves one that is sent again later.
+func TestPauseHoldsBackASavedApprovalThatIsSentAgain(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("late", "conv_2", "alice"))
+	r.arrive("first")
+	if _, err := r.service.Approve(context.Background(), "first", ApprovalLevelTeammateAlways); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("first")
+	r.end("first")
+
+	r.relay.mu.Lock()
+	r.relay.inbox.Requests = []protocol.RequestNotice{executionNotice(r.relay.payloads["late"], protocol.StatusAwaitingApproval)}
+	r.relay.mu.Unlock()
+	r.relay.decide = func(string, protocol.DecisionPayload) (*protocol.MutationResponse, error) {
+		return nil, errors.New("connection dropped")
+	}
+	r.arrive("late")
+	if _, ok := r.service.mutations.Get("late"); !ok {
+		t.Fatal("no decision was left to send again")
+	}
+	r.relay.decide = nil
+	if _, err := r.service.Pause(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.service.recoverOperation(context.Background(), "late", "conv_2", protocol.StatusAwaitingApproval); err != nil {
+		t.Fatal(err)
+	}
+	r.mustWait("late", "requests are paused")
+	if err := r.service.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("late")
+	r.end("late")
+}
+
+func TestPauseCannotBeShortenedDuringARun(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"))
+	r.arrive("first")
+	if _, err := r.service.Approve(context.Background(), "first", ApprovalLevelAskAlways); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("first")
+	pause := func(duration time.Duration, want error) {
+		t.Helper()
+		if _, err := r.service.Pause(duration); !errors.Is(err, want) {
+			t.Fatalf("pause for %s = %v, want %v", duration, err, want)
+		}
+	}
+	pause(time.Hour, nil)
+	pause(time.Minute, errPauseShortened)
+	pause(2*time.Hour, nil)
+	pause(0, nil)
+	pause(time.Hour, errPauseShortened)
+	if err := os.WriteFile(pausePath(r.service.stateDir()), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pause(time.Hour, errPauseShortened)
+	pause(0, nil)
+	r.end("first")
+	pause(time.Minute, nil)
+}
+
+func TestARequestThatWaitedForRoomAsksAfterALongPause(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("next", "conv_1", "alice"))
+	r.arrive("first")
+	if _, err := r.service.Approve(context.Background(), "first", ApprovalLevelTeammateAlways); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("first")
+	r.arrive("next")
+	record, _ := r.pending.Get("next")
+	if record.Saved != SavedApprovalQueued {
+		t.Fatalf("not queued: %+v", record)
+	}
+	record.Notice.CreatedAt = time.Now().Add(-2 * maxUnattendedAge)
+	if err := r.pending.Upsert(record.Notice); err != nil {
+		t.Fatal(err)
+	}
+	r.relay.mu.Lock()
+	r.relay.inbox.Requests = []protocol.RequestNotice{record.Notice}
+	r.relay.mu.Unlock()
+	if _, err := r.service.Pause(0); err != nil {
+		t.Fatal(err)
+	}
+	r.service.maybeAutoApprove(context.Background(), record.Notice)
+	r.end("first")
+	if err := r.service.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	r.service.maybeAutoApprove(context.Background(), record.Notice)
+	r.mustWait("next", "it is old by now")
+	if record, _ := r.pending.Get("next"); record.Saved != SavedApprovalTooOld {
+		t.Fatalf("the person is not told why it asks: %+v", record)
 	}
 }

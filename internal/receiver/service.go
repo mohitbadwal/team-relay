@@ -909,7 +909,14 @@ func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestN
 	s.approvalDecisionMu.Lock()
 	defer s.approvalDecisionMu.Unlock()
 	if s.paused() {
-		return // One that arrived before the pause. The next look after it goes on.
+		// One that arrived before the pause. The next look after it goes on. One that
+		// waited for room loses its place, so that an old one asks after a long pause.
+		if record, ok := s.pending.Get(notice.RequestID); ok && record.Saved == SavedApprovalQueued {
+			if err := s.pending.SetSaved(notice.RequestID, ""); err != nil {
+				s.logger.Warn("persist why a request waits failed", "request_id", notice.RequestID, "error", relayruntime.SafeSummary(err.Error()))
+			}
+		}
+		return
 	}
 	authority, err := s.currentApprovalAuthority()
 	if err != nil {
@@ -1312,6 +1319,9 @@ func (s *Service) recoverOperationLocked(ctx context.Context, requestID, convers
 		}
 		if operation.Decision == protocol.DecisionAllowOnce && s.hasActiveExecution() && !s.hasActiveRequest(requestID) {
 			return nil
+		}
+		if operation.Decision == protocol.DecisionAllowOnce && operation.ApprovalLevel.standing() && s.paused() {
+			return nil // The relay has no decision yet, so it waits like the others.
 		}
 		if operation.Decision == protocol.DecisionAllowOnce {
 			if authorityErr := s.requireCurrentApprovalAuthority(operation); authorityErr != nil {
