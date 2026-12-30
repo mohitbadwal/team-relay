@@ -103,7 +103,7 @@ struct SettingsView: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 16)
             Form {
                 switch model.settingsTab {
-                case .general: GeneralSettings(model: model)
+                case .general: GeneralSettings(model: model); PetSettings(model: model)
                 case .agent: AgentSettings(model: model)
                 case .approvals: ApprovalSettings(model: model)
                 case .connection: ConnectionSettings(model: model)

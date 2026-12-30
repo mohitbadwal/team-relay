@@ -34,6 +34,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var aim: PointerAim?
     var dropped: AimTarget? // Until someone is picked to see it.
     var statusMenu: NSMenu?
+    let pets = PetScreen()
     lazy var model = AppModel(app: self)
     var agents: [[String: Any]] = []
     var loadingPeople = false
@@ -154,7 +155,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
                 }
                 if !self.enrolled || !finished || !atLogin { self.showMain() }
                 self.refresh(); self.checkNotifications()
-                if self.enrolled { self.updateSkills() }
+                if self.enrolled { self.updateSkills(); self.loadPet() }
             case .failure(let error): self.model.startProblem = error.localizedDescription; self.showMain()
             }
         }
@@ -251,7 +252,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     }
 
     func rebuildMenu() {
-        syncModel()
+        syncModel(); showPets()
         guard !menuTracking else { return }
         let signature = "\(running)/\(pause?.title ?? "")/\(busy)/\(needingYou)/\(enrolled)/\(screenHost != nil)/\(viewerWindow != nil ? watched?.name ?? "" : "")"
         guard signature != menuSignature else { return }

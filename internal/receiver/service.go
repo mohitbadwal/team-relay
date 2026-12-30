@@ -1882,6 +1882,9 @@ func newOpaqueID(prefix string) (string, error) {
 func (s *Service) currentHeartbeat() protocol.AgentHeartbeat {
 	heartbeat := s.heartbeat
 	heartbeat.AcceptingRequests = heartbeat.AcceptingRequests && !s.paused()
+	if pet, err := ReadPet(s.stateDir()); err == nil && pet != nil && !pet.Off {
+		heartbeat.Capabilities = append(slices.Clone(heartbeat.Capabilities), pet.Look.capability())
+	}
 	return heartbeat
 }
 
