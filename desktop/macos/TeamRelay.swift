@@ -9,6 +9,12 @@ import UserNotifications
 final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNotificationCenterDelegate {
     var item: NSStatusItem!
     var timer: Timer?
+    var stateWatch: FolderWatch?
+    var changeLook: DispatchWorkItem?, lastChange = Date.distantPast
+    var requestsSaved = "" // Which version of the file with the waiting requests was seen.
+    var lookAgain = false // Something changed during a look.
+    var missed = false // A look failed, so what changed is not known yet.
+    var peopleAsked = Date.distantPast, downSince = Date()
     var polling = false
     var running = false
     var busy = false
@@ -31,7 +37,6 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var agents: [[String: Any]] = []
     var loadingPeople = false
     var afterPeople: [() -> Void] = []
-    var ticks = 0
     var markingRead = false
     var watched: (name: String, viaRelay: Bool)?
     var windowPicker: NSObject?
@@ -88,7 +93,46 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         buildMainWindow(); rebuildMenu()
         setUpNotifications()
         start(atLogin: atLogin)
-        timer = Timer.scheduledTimer(withTimeInterval: 4, repeats: true) { _ in self.refresh() }
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in self.refresh() }
+    }
+    // An answer that is open counts as read once someone is here to read it, and
+    // they may come from System Settings.
+    func applicationDidBecomeActive(_ notification: Notification) { refresh(); if model.loaded { checkNotifications() } }
+
+    // MARK: Hearing of changes
+
+    // The server pushes a request to the receiver, the receiver saves it in its
+    // folder, and macOS says that something there changed. So a request shows at
+    // once, and nothing runs while nothing happens.
+    func watchState() {
+        guard let folder = info["state_dir"] as? String, stateWatch?.path != folder || stateWatch?.gone == true else { return }
+        stateWatch = FolderWatch(folder) { [weak self] in self?.stateChanged() }
+    }
+    func stateChanged() {
+        // A request that came or went is worth a look at once. An agent at work also
+        // saves every step, so look at those only now and then.
+        let file = try? FileManager.default.attributesOfItem(atPath: (stateWatch?.path ?? "") + "/pending_requests.json")
+        let saved = "\(file?[.systemFileNumber] ?? "") \((file?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)"
+        let atOnce = saved != requestsSaved; requestsSaved = saved
+        guard atOnce || changeLook == nil else { return }
+        changeLook?.cancel()
+        let look = DispatchWorkItem { self.changeLook = nil; self.lastChange = Date(); self.refresh() }
+        changeLook = look
+        DispatchQueue.main.asyncAfter(deadline: .now() + (atOnce ? 0.15 : max(0.15, (busy ? 3 : 1) - Date().timeIntervalSince(lastChange))), execute: look)
+    }
+    var windowSeen: Bool { mainWindow?.isVisible == true && mainWindow?.occlusionState.contains(.visible) == true }
+    // No file says that the receiver crashed, that its lock ended or who is online.
+    var nextLook: TimeInterval {
+        if stateWatch == nil || missed { return 4 }
+        if !running { return Date().timeIntervalSince(downSince) < 60 ? 4 : 30 }
+        if busy || model.activity.contains(where: { !$0.sent && $0.working }) { return 4 }
+        return windowSeen ? 30 : 60
+    }
+    func planLook() {
+        timer?.invalidate()
+        let next = Timer(timeInterval: nextLook, repeats: false) { [weak self] _ in self?.refresh() }
+        next.tolerance = next.timeInterval / 10
+        RunLoop.main.add(next, forMode: .common); timer = next
     }
 
     func start(atLogin: Bool) {
@@ -157,20 +201,23 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         // A removed disposable test bundle or uninstalled app must not remain
         // behind as a menu-bar poller with no working helper.
         if !FileManager.default.fileExists(atPath: helper) { NSApp.terminate(nil); return }
-        guard enrolled && !polling && !setupBusy else { return }
-        polling = true; ticks += 1
-        if ticks % 3 == 0, mainWindow?.isVisible == true { loadPeople(); checkNotifications() }
+        planLook()
+        guard enrolled && !setupBusy else { return }
+        guard !polling else { lookAgain = true; return }
+        polling = true; missed = false; watchState()
+        if windowSeen, Date().timeIntervalSince(peopleAsked) > 25 { loadPeople(); checkNotifications() }
         loadActivity() // Also with the window closed: it announces answers.
         call(["status"]) { result in
             defer { self.model.set(\.loaded, true) }
             guard case .success(let value) = result, let status = value as? [String: Any] else {
-                self.polling = false; self.running = false; self.rebuildMenu(); return
+                if self.running { self.downSince = Date() }
+                self.running = false; self.rebuildMenu(); self.looked(); return
             }
-            self.running = status["running"] as? Bool ?? false
+            let wasRunning = self.running; self.running = status["running"] as? Bool ?? false
+            if wasRunning && !self.running { self.downSince = Date() }
             self.syncModel()
-            if !self.running { self.polling = false; self.busy = false; self.pending = []; self.rebuildMenu(); return }
+            if !self.running { self.busy = false; self.pending = []; self.rebuildMenu(); self.looked(); return }
             self.call(["pending"]) { result in
-                self.polling = false
                 switch result {
                 case .success(let value):
                     // While an agent runs, requests can be seen but not answered.
@@ -183,11 +230,15 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
                     if !gone.isEmpty, Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(gone)) }
                     self.pending = waiting; self.announceRequests()
                     if wasBusy && !self.busy && self.model.choosing == nil { self.opened() } // It could not be read until now.
-                case .failure: break // What was waiting still is.
+                case .failure: self.missed = true // What was waiting still is.
                 }
-                self.rebuildMenu()
+                self.rebuildMenu(); self.looked()
             }
         }
+    }
+    private func looked() {
+        polling = false; planLook()
+        if lookAgain { lookAgain = false; refresh() }
     }
 
     func rebuildMenu() {
@@ -430,6 +481,10 @@ extension RelayApp {
 }
 
 extension RelayApp: NSWindowDelegate {
+    // Back in view: who is online may have changed meanwhile.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if windowSeen, Date().timeIntervalSince(peopleAsked) > 25 { refresh() }
+    }
     func windowWillClose(_ notification: Notification) {
         guard notification.object as? NSWindow === viewerWindow, let viewer = screenViewer else { return }
         screenViewer = nil; viewerWindow = nil; watched = nil; viewer.stop()
@@ -437,6 +492,27 @@ extension RelayApp: NSWindowDelegate {
     }
     func windowDidMiniaturize(_ notification: Notification) { syncModel() }
     func windowDidDeminiaturize(_ notification: Notification) { syncModel() }
+}
+
+// macOS says when a file in the folder is written. This costs nothing in between.
+final class FolderWatch {
+    let path: String
+    private(set) var gone = false // Moved or removed, so watch the new one.
+    private let source: DispatchSourceFileSystemObject
+    init?(_ path: String, changed: @escaping () -> Void) {
+        let folder = open(path, O_EVTONLY)
+        guard folder >= 0 else { return nil }
+        self.path = path
+        source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: [.write, .delete, .rename], queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            if !self.source.data.isDisjoint(with: [.delete, .rename]) { self.gone = true }
+            changed()
+        }
+        source.setCancelHandler { close(folder) }
+        source.resume()
+    }
+    deinit { source.cancel() }
 }
 
 // The app icon's two pointers. A template, so macOS colours it for the menu bar.

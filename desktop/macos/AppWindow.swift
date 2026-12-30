@@ -1028,7 +1028,7 @@ extension RelayApp {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Team Relay"; window.isReleasedWhenClosed = false; window.contentMinSize = NSSize(width: 740, height: 460)
         window.contentView = NSHostingView(rootView: MainView(model: model))
-        window.center(); window.setFrameAutosaveName("window"); mainWindow = window
+        window.center(); window.setFrameAutosaveName("window"); mainWindow = window; window.delegate = self
     }
 
     @objc func showMain() {
@@ -1056,7 +1056,7 @@ extension RelayApp {
     func loadPeople(then done: @escaping () -> Void = {}) {
         afterPeople.append(done)
         guard enrolled, !loadingPeople else { return }
-        loadingPeople = true
+        loadingPeople = true; peopleAsked = Date()
         call(["teammates"]) { result in
             self.loadingPeople = false
             defer { let waiting = self.afterPeople; self.afterPeople = []; waiting.forEach { $0() } }
@@ -1076,7 +1076,7 @@ extension RelayApp {
 
     func loadActivity() {
         call(["activity"]) { result in
-            guard case .success(let value) = result else { return }
+            guard case .success(let value) = result else { self.missed = true; self.planLook(); return }
             self.model.set(\.activity, ((value as? [String: Any])?["entries"] as? [[String: Any]] ?? []).compactMap(Activity.init))
             for item in self.model.activity where self.model.decided[item.id] != nil { self.model.decided[item.id] = nil }
             self.readOpen(); self.announceAnswers()
@@ -1247,7 +1247,7 @@ extension RelayApp {
                 self.model.decided[id] = nil; self.rebuildMenu(); self.showError(error.localizedDescription)
             } else { self.model.drafts[id] = nil }
             self.refresh(); self.loadActivity()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { self.model.decided[id] = nil }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { if self.model.decided.removeValue(forKey: id) != nil { self.refresh() } }
         }
     }
 
