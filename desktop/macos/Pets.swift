@@ -177,7 +177,7 @@ final class PetWindow {
         let quiet = DispatchWorkItem { [weak self] in self?.settle() }
         self.quiet = quiet; DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: quiet)
     }
-    func show(_ scene: PetScene) { let news = (scene.title, scene.request) != (state.scene.title, state.scene.request) && !leaving; state.scene = scene; if news && !state.walking { talk() } }
+    func show(_ scene: PetScene) { let news = (scene.title, scene.request) != (state.scene.title, state.scene.request) && !leaving; state.scene = scene; if news && !state.walking { talk() } else if scene.quiet && state.talking { settle() } }
     func appear(at point: NSPoint, from start: NSPoint?) {
         guard let start = start else { panel.setFrameOrigin(point); talk(); return }
         panel.setFrameOrigin(start); panel.level = .floating; panel.orderFrontRegardless()
