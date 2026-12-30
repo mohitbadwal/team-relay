@@ -95,10 +95,10 @@ enum PointerNote {
 // One type byte, a four-byte length, then the body.
 final class ScreenLink {
     enum Kind: UInt8 { case format = 1, frame, pointer, needKeyframe, received, voice }
-    // Sent with needKeyframe by a viewer that can play a voice. An older sharing
-    // Mac ignores it, and an older viewer, which would hang up on a voice, never
-    // sends it.
-    static let hears = Data([1])
+    // Sent with needKeyframe. A viewer says that it can play a voice, and asks whether
+    // the sharing Mac can too, which then says so. An older sharing Mac ignores both,
+    // and an older viewer, which would hang up on what it does not know, never sends them.
+    static let hears = Data([1]), doYouHear = Data([2])
     let connection: NWConnection
     let limit: Int
     init(_ connection: NWConnection, limit: Int) { self.connection = connection; self.limit = limit }
@@ -114,7 +114,7 @@ final class ScreenLink {
             guard let self = self else { return }
             guard let header = header.map({ [UInt8]($0) }), header.count == 5, let kind = Kind(rawValue: header[0]) else { self.connection.cancel(); return }
             let length = header[1...].reduce(0) { $0 << 8 | Int($1) }
-            guard length <= self.limit else { self.connection.cancel(); return }
+            guard length <= (kind == .voice ? max(self.limit, Voice.largestMessage) : self.limit) else { self.connection.cancel(); return }
             let deliver = { (body: Data) in
                 if handler(kind, body) { self.receive(handler) } else { self.connection.cancel() }
             }
@@ -193,8 +193,8 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     // The placement is nil for a display, and for a window that is not on screen.
     var onPointer: (PointerUpdate, WindowPlacement?) -> Void = { _, _ in }
     var onMoved: (WindowPlacement?) -> Void = { _ in }
-    var onVoiceFailed: (String) -> Void = { _ in } // The microphone is off then.
     var onEnd: (String?) -> Void = { _ in }
+    let voice: VoiceLine
 
     private let queue = DispatchQueue(label: "io.teamrelay.screen.host", qos: .userInteractive)
     private var listener: NWListener?
@@ -218,10 +218,12 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     private var waiting: CVPixelBuffer?
     private var forceKeyframe = true
     private var ended = false
-    private var microphone: Microphone?
-    private var wantsVoice = false, viewerHears = false, removesNoise = false
 
-    init(invite: ScreenInvite) { self.invite = invite }
+    init(invite: ScreenInvite, volume: Float = 1) {
+        self.invite = invite; voice = VoiceLine(on: queue, volume: volume)
+        super.init()
+        voice.send = { [weak self] in self?.link?.send(.voice, $0) }
+    }
 
     func start() {
         queue.async { [weak self] in
@@ -262,7 +264,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
                 self.link?.receive { [weak self] kind, body in self?.received(kind, body) ?? false }
                 let throughRelay = Self.isLoopback(connection.endpoint)
                 self.pace = BitratePace(throughRelay: throughRelay)
-                self.checkViewerHears()
+                self.voice.begin()
                 DispatchQueue.main.async { self.onJoined(throughRelay) }
             case .ready: if self.link?.connection !== connection { connection.cancel() }
             case .failed, .cancelled, .waiting:
@@ -285,38 +287,13 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
             pointer = update; reportPointer()
         case .needKeyframe:
             forceKeyframe = true
-            if body == ScreenLink.hears { viewerHears = true; updateVoice() }
+            if body == ScreenLink.hears { voice.reach() } else if body == ScreenLink.doYouHear { link?.send(.needKeyframe, ScreenLink.hears) }
         case .received: delivered()
+        case .voice: return voice.receive(body)
         default: return false
         }
         return true
     }
-
-    // The microphone listens only while it is wanted and someone can hear it.
-    func setMicrophone(_ on: Bool, removesNoise: Bool = false) { queue.async { self.wantsVoice = on; self.removesNoise = removesNoise; self.updateVoice(); self.checkViewerHears() } }
-    // A viewer says so right after joining. An older one never does.
-    private func checkViewerHears() {
-        queue.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self = self, self.link != nil, self.wantsVoice, !self.viewerHears, !self.ended else { return }
-            self.wantsVoice = false
-            DispatchQueue.main.async { self.onVoiceFailed("Their Team Relay needs an update first.") }
-        }
-    }
-    private func updateVoice() {
-        let listens = wantsVoice && viewerHears && !ended
-        guard listens != (microphone != nil) else { return }
-        guard listens else { microphone?.stop(); microphone = nil; link?.send(.voice); return } // Empty: nothing more to play.
-        microphone = Microphone(removesNoise: removesNoise, onPackets: { [weak self] in self?.send(voice: $0) }, onFailure: { [weak self] reason in
-            self?.queue.async {
-                guard let self = self, self.microphone != nil else { return }
-                self.wantsVoice = false; self.updateVoice()
-                DispatchQueue.main.async { self.onVoiceFailed(reason) }
-            }
-        })
-    }
-    func send(voice packets: [Data]) { queue.async { if self.wantsVoice { self.submit(voice: packets) } } }
-    func submitForTest(voice packets: [Data]) { queue.async { self.submit(voice: packets) } }
-    private func submit(voice packets: [Data]) { if viewerHears && !ended { link?.send(.voice, Voice.pack(packets)) } }
 
     private func reportPointer() {
         guard let pointer = pointer else { return }
@@ -514,7 +491,7 @@ final class ScreenHost: NSObject, SCStreamOutput, SCStreamDelegate {
     private func finish(_ reason: String?) {
         guard !ended else { return }
         ended = true
-        microphone?.stop(); microphone = nil
+        voice.end()
         listener?.cancel(); listener = nil
         handshakes.forEach { $0.cancel() }; handshakes = []
         link?.connection.cancel(); link = nil
@@ -530,25 +507,23 @@ final class ScreenViewer {
     var onJoined: () -> Void = {}
     var onSample: (CMSampleBuffer) -> Void = { _ in }
     var onTheirPointer: (PointerUpdate) -> Void = { _ in }
-    var onVoice: (_ speaking: Bool) -> Void = { _ in } // Their microphone went on or off.
     var onEnd: (_ joined: Bool) -> Void = { _ in }
+    let voice: VoiceLine
 
     private let queue = DispatchQueue(label: "io.teamrelay.screen.viewer", qos: .userInteractive)
     private let link: ScreenLink
     private var format: CMVideoFormatDescription?
     private var joined = false, ended = false
-    private var speaking = false, muted = false
-    private(set) lazy var voice = VoicePlayer(on: queue, volume: volume)
-
-    private let patience: Double, volume: Float, hears: Bool
+    private let patience: Double, hears: Bool, talks: Bool
 
     // Directly on this network, or through the relay helper's local port.
-    init(invite: ScreenInvite, relayPort: UInt16? = nil, volume: Float = 1, hears: Bool = true) {
-        self.volume = volume; self.hears = hears
+    init(invite: ScreenInvite, relayPort: UInt16? = nil, volume: Float = 1, hears: Bool = true, talks: Bool = true) {
+        self.hears = hears; self.talks = talks; voice = VoiceLine(on: queue, volume: volume)
         let direct = NWEndpoint.service(name: invite.service, type: screenServiceType, domain: "local.", interface: nil)
         let endpoint = relayPort.flatMap { NWEndpoint.Port(rawValue: $0) }.map { NWEndpoint.hostPort(host: "127.0.0.1", port: $0) } ?? direct
         patience = relayPort == nil ? 4 : 15
         link = ScreenLink(NWConnection(to: endpoint, using: invite.parameters), limit: 32 << 20)
+        voice.send = { [link] in link.send(.voice, $0) }
     }
 
     func start() {
@@ -559,6 +534,8 @@ final class ScreenViewer {
                 self.joined = true
                 self.link.receive { [weak self] kind, body in self?.received(kind, body) ?? false }
                 if self.hears { self.link.send(.needKeyframe, ScreenLink.hears) }
+                if self.talks { self.link.send(.needKeyframe, ScreenLink.doYouHear) }
+                self.voice.begin()
                 DispatchQueue.main.async { self.onJoined() }
             case .failed, .cancelled: self.finish()
             default: break
@@ -571,7 +548,6 @@ final class ScreenViewer {
 
     func stop() { queue.async { self.finish() } }
     func send(_ pointer: PointerUpdate) { queue.async { if self.joined && !self.ended { self.link.send(.pointer, pointer.data) } } }
-    func mute(_ on: Bool) { queue.async { self.muted = on; if on { self.voice.stop() } } }
     func requestKeyframe() { queue.async { if self.joined && !self.ended { self.link.send(.needKeyframe) } } }
 
     private func received(_ kind: ScreenLink.Kind, _ body: Data) -> Bool {
@@ -585,15 +561,10 @@ final class ScreenViewer {
             DispatchQueue.main.async { self.onSample(sample); if let pointer = pointer { self.onTheirPointer(pointer) } }
             link.send(.received)
             return true
-        case .voice:
-            guard let packets = Voice.unpack(body) else { return false }
-            if speaking == packets.isEmpty {
-                speaking = !packets.isEmpty
-                let speaking = self.speaking
-                DispatchQueue.main.async { self.onVoice(speaking) }
-            }
-            if packets.isEmpty { voice.stop() } else if !muted { voice.play(packets) }
+        case .needKeyframe:
+            if body == ScreenLink.hears { voice.reach() }
             return true
+        case .voice: return voice.receive(body)
         default: return false
         }
     }
@@ -634,7 +605,7 @@ final class ScreenViewer {
 
     private func finish() {
         guard !ended else { return }
-        ended = true; link.connection.cancel(); voice.stop()
+        ended = true; link.connection.cancel(); voice.end()
         let joined = self.joined
         DispatchQueue.main.async { self.onEnd(joined) }
     }

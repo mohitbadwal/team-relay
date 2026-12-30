@@ -38,7 +38,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var loadingPeople = false
     var afterPeople: [() -> Void] = []
     var markingRead = false
-    var watched: (name: String, viaRelay: Bool)?
+    var watched: (name: String, viaRelay: Bool, microphone: Bool)?
     var windowPicker: NSObject?
     var screenViewer: ScreenViewer?
     var hostTunnel: ScreenTunnel?
@@ -318,7 +318,7 @@ extension RelayApp {
         do { invite = try ScreenInvite() } catch { closeWindowPicker(); showError(error.localizedDescription); return }
         let name = agent["display_name"] as? String ?? "Teammate"
         let host = ScreenHost(invite: invite), overlay = PointerOverlay(name: name, color: Person.color(name), displayID: display, windowID: windowID)
-        let frame = SharingFrame(on: screen, isWindow: display == nil, windowID: windowID, microphone: { [weak self] in self?.toggleMicrophone() }) { [weak self] in self?.stopSharing() }
+        let frame = SharingFrame(on: screen, isWindow: display == nil, windowID: windowID, microphone: { [weak self] in self?.toggleMicrophone() }, mute: { [weak host] in host?.voice.mute($0) }) { [weak self] in self?.stopSharing() }
         var requestID: String?, joined = false, over = false
         let withdraw = { if let id = requestID, !joined { self.call(["cancel-request", id]) { _ in } } }
         host.onReady = { port in
@@ -344,7 +344,8 @@ extension RelayApp {
             frame.follow(place.map { CGRect(x: $0.minX, y: top - $0.maxY, width: $0.width, height: $0.height) })
         }
         host.onMoved = { if !over { outline($0?.onScreen) } }
-        host.onVoiceFailed = { reason in if !over { self.setMicrophone(false); self.tell("\(name) can’t hear you", reason) } }
+        host.voice.onFailed = { reason in if !over { self.setMicrophone(false); self.tell("\(name) can’t hear you", reason) } }
+        host.voice.onTheirs = { if !over { frame.talker = $0 ? name : nil } }
         host.onEnd = { reason in
             over = true; overlay.close(); withdraw(); self.closeWindowPicker(); self.hostTunnel?.stop(); self.hostTunnel = nil
             frame.close(); self.sharingFrame = nil; self.model.sharing = nil; self.screenHost = nil; self.rebuildMenu()
@@ -373,13 +374,14 @@ extension RelayApp {
         if on { allowMicrophone { if $0, self.screenHost === host { self.showMicrophone(true) } } } else { showMicrophone(false) }
     }
     private func showMicrophone(_ on: Bool) {
-        model.sharing?.microphone = on; sharingFrame?.microphone = on; screenHost?.setMicrophone(on, removesNoise: UserDefaults.standard.bool(forKey: "removeNoise")); rebuildMenu()
+        model.sharing?.microphone = on; sharingFrame?.microphone = on; screenHost?.voice.setMicrophone(on, removesNoise: removesNoise); rebuildMenu()
     }
-    // macOS asks once. Nothing listens until a teammate has joined.
+    private var removesNoise: Bool { UserDefaults.standard.bool(forKey: "removeNoise") }
+    // macOS asks once. Nothing listens until both are connected.
     func allowMicrophone(_ done: @escaping (Bool) -> Void) {
         AVCaptureDevice.requestAccess(for: .audio) { allowed in
             DispatchQueue.main.async {
-                if !allowed { self.tell("Allow Team Relay to use your microphone", "Turn it on in System Settings. Your screen is shared without sound until then.", link: microphoneSettings) }
+                if !allowed { self.tell("Allow Team Relay to use your microphone", "Turn it on in System Settings. Your teammate can’t hear you until then.", link: microphoneSettings) }
                 done(allowed)
             }
         }
@@ -451,14 +453,24 @@ extension RelayApp {
             view.autoresizingMask = [.width, .height]; hud.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(view); content.addSubview(hud); window.contentView = content
             NSLayoutConstraint.activate([hud.centerXAnchor.constraint(equalTo: content.centerXAnchor), hud.bottomAnchor.constraint(equalTo: content.bottomAnchor)])
-            window.contentMinSize = NSSize(width: 420, height: 260)
+            window.contentMinSize = NSSize(width: 520, height: 320)
             window.collectionBehavior = [.fullScreenPrimary]; window.delegate = self
-            self.viewerWindow = window; self.watched = (name, relayPort != nil)
+            self.viewerWindow = window; self.watched = (name, relayPort != nil, false)
             window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(view); controls.wake()
             self.rebuildMenu()
+            if self.model.wantsMicrophone { controls.onMicrophone(true) }
         }
-        controls.onMute = { [weak viewer] in viewer?.mute($0) }
-        viewer.onVoice = { controls.speaking = $0; controls.wake() }
+        let show = { [weak viewer] (on: Bool) in
+            guard let viewer = viewer, self.screenViewer === viewer, self.viewerWindow != nil else { return }
+            controls.microphone = on; controls.wake(); viewer.voice.setMicrophone(on, removesNoise: self.removesNoise)
+            self.watched?.microphone = on; self.syncModel()
+            self.viewerWindow?.subtitle = [relayPort == nil ? "" : "Via relay", on ? "Your microphone is on" : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        controls.onMicrophone = { on in if on { self.allowMicrophone { if $0 { show(true) } } } else { show(false) } }
+        controls.onMute = { [weak viewer] in viewer?.voice.mute($0) }
+        viewer.voice.onTheirs = { controls.speaking = $0; controls.wake() }
+        viewer.voice.onReach = { controls.canTalk = true; controls.wake() }
+        viewer.voice.onFailed = { reason in show(false); self.tell("\(name) can’t hear you", reason) }
         viewer.onSample = { [weak viewer, weak view] sample in
             guard let view = view else { return }
             if let format = CMSampleBufferGetFormatDescription(sample) {

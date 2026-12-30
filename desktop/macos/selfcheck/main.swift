@@ -179,26 +179,36 @@ for (loudness, times) in [(Float(0.05), 60), (0.9, 3), (0.05, 100), (0.002, 300)
 check(peaks[59] > 0.45 && peaks[162] > 0.45, "quiet speech is made louder, also after a shout")
 check(peaks.max()! <= 1 && peaks.last! < 0.03, "a shout is not cut off, and a pause stays quiet")
 
-let host3 = ScreenHost(invite: try! ScreenInvite())
+let host3 = ScreenHost(invite: try! ScreenInvite(), volume: 0)
 var port3: UInt16 = 0, joined3 = false, speaking: Bool?, quiet: String?
-host3.onReady = { port3 = $0 }; host3.onJoined = { _ in joined3 = true }; host3.onVoiceFailed = { quiet = $0 }
+var answers: Bool?, reach = (host: false, viewer: false)
+host3.onReady = { port3 = $0 }; host3.onJoined = { _ in joined3 = true }; host3.voice.onFailed = { quiet = $0 }
+host3.voice.onTheirs = { answers = $0 }; host3.voice.onReach = { reach.host = true }
 host3.start(); check(wait(10) { port3 > 0 }, "third share starts")
 let viewer3 = ScreenViewer(invite: host3.invite, relayPort: port3, volume: 0)
-viewer3.onVoice = { speaking = $0 }; viewer3.start(); check(wait(10) { joined3 }, "third viewer joins")
-host3.send(voice: spoken[0]); _ = wait(0.5) { speaking != nil }
-check(speaking == nil, "nothing is sent while the microphone is off")
-for packets in spoken.prefix(5) { host3.submitForTest(voice: packets) }
-check(wait(5) { speaking == true && viewer3.voice.ahead > 0.2 }, "a voice reaches the viewer and starts to play")
-host3.submitForTest(voice: [])
-check(wait(5) { speaking == false && viewer3.voice.ahead == 0 }, "the viewer knows when the microphone goes off")
+viewer3.voice.onTheirs = { speaking = $0 }; viewer3.voice.onReach = { reach.viewer = true }; viewer3.start(); check(wait(10) { joined3 }, "third viewer joins")
+check(wait(5) { reach.host && reach.viewer }, "both Macs know that the other one can play a voice")
+_ = wait(0.5) { speaking != nil || answers != nil }
+check(speaking == nil && answers == nil, "nothing is sent while the microphones are off")
+for packets in spoken.prefix(5) { host3.voice.submitForTest(packets) }
+check(wait(5) { speaking == true && viewer3.voice.player.ahead > 0.2 }, "a voice reaches the viewer and starts to play")
+check(answers == nil, "a voice does not come back")
+for packets in spoken.prefix(5) { viewer3.voice.submitForTest(packets) }
+check(wait(5) { answers == true && host3.voice.player.ahead > 0.2 }, "the viewer's voice reaches the sharing Mac at the same time")
+host3.voice.mute(true); check(wait(5) { host3.voice.player.ahead == 0 }, "the sharing person can mute it")
+for packets in spoken.prefix(5) { viewer3.voice.submitForTest(packets) }
+_ = wait(0.3) { false }; check(host3.voice.player.ahead == 0, "a muted voice stays silent")
+host3.voice.submitForTest([])
+check(wait(5) { speaking == false && viewer3.voice.player.ahead == 0 }, "the viewer knows when the microphone goes off")
+viewer3.voice.submitForTest([]); check(wait(5) { answers == false }, "and the sharing person too")
 
 let host4 = ScreenHost(invite: try! ScreenInvite())
 var port4: UInt16 = 0, joined4 = false, oldEnd: Bool?, told: String?
-host4.onReady = { port4 = $0 }; host4.onJoined = { _ in joined4 = true }; host4.onVoiceFailed = { told = $0 }
+host4.onReady = { port4 = $0 }; host4.onJoined = { _ in joined4 = true }; host4.voice.onFailed = { told = $0 }
 host4.start(); check(wait(10) { port4 > 0 }, "fourth share starts")
-let old = ScreenViewer(invite: host4.invite, relayPort: port4, hears: false)
+let old = ScreenViewer(invite: host4.invite, relayPort: port4, hears: false, talks: false)
 old.onEnd = { oldEnd = $0 }; old.start(); check(wait(10) { joined4 }, "an older viewer joins")
-host4.setMicrophone(true); host4.send(voice: spoken[0])
+host4.voice.setMicrophone(true)
 check(wait(6) { told != nil } && oldEnd == nil, "an older viewer stays connected, and the sharing person is told")
 viewer3.stop(); old.stop()
 
@@ -207,4 +217,7 @@ for packets in spoken { voicePlayer.play(packets) } // Three seconds at once, as
 check(voicePlayer.ahead < 0.5 && voicePlayer.skipped > 30, "after a stall the voice catches up")
 check(wait(3) { voicePlayer.ahead == 0 }, "the voice is played")
 voicePlayer.stop()
+
+check(Speaker.isHeadphones(terminals: [0x302], source: 0) && Speaker.isHeadphones(terminals: [0], source: 0x6864_706e), "headphones need no echo removal")
+check(![[], [0x301], [0], [0x302, 0x301]].contains { Speaker.isHeadphones(terminals: $0, source: 0) }, "anything else may be a loudspeaker")
 print("all checks passed")
