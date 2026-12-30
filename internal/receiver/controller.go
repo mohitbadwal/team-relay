@@ -91,22 +91,35 @@ func (c *Controller) ResumesConversation(conversationID string) (bool, error) {
 }
 
 func (c *Controller) Execute(ctx context.Context, request relayruntime.RunRequest, sink relayruntime.EventSink) (relayruntime.RunResult, error) {
-	if err := relayruntime.ValidateRunRequest(request); err != nil {
-		return relayruntime.RunResult{}, err
-	}
-	release, err := c.lockConversation(ctx, request.ConversationID)
+	release, err := c.reserve(ctx, request.ConversationID)
 	if err != nil {
 		return relayruntime.RunResult{}, err
 	}
 	defer release()
+	return c.run(ctx, request, sink)
+}
 
+// reserve waits until the conversation's earlier turn has ended and fewer than
+// MaxConcurrent requests run.
+func (c *Controller) reserve(ctx context.Context, conversationID string) (release func(), err error) {
+	unlock, err := c.lockConversation(ctx, conversationID)
+	if err != nil {
+		return nil, err
+	}
 	select {
 	case c.sem <- struct{}{}:
-		defer func() { <-c.sem }()
+		return func() { <-c.sem; unlock() }, nil
 	case <-ctx.Done():
-		return relayruntime.RunResult{}, ctx.Err()
+		unlock()
+		return nil, ctx.Err()
 	}
+}
 
+// run needs a reservation for the conversation.
+func (c *Controller) run(ctx context.Context, request relayruntime.RunRequest, sink relayruntime.EventSink) (relayruntime.RunResult, error) {
+	if err := relayruntime.ValidateRunRequest(request); err != nil {
+		return relayruntime.RunResult{}, err
+	}
 	// Session affinity is private local state. Ignore any session reference in
 	// the relay/request payload so a peer cannot inject or select a local session.
 	stored, err := c.store.Get(request.ConversationID)

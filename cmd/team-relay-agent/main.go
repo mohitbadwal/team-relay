@@ -6,18 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -336,96 +333,7 @@ func runControlCommand(opts options) int {
 }
 
 func controlRequestTarget(opts options) (string, string, []byte, error) {
-	switch opts.command {
-	case "pending":
-		if len(opts.commandArgs) != 0 {
-			return "", "", nil, errors.New("pending does not accept arguments")
-		}
-		return http.MethodGet, "/v1/pending", nil, nil
-	case "inspect", "allow-once", "deny", "stop":
-		if len(opts.commandArgs) != 1 || strings.TrimSpace(opts.commandArgs[0]) == "" {
-			return "", "", nil, fmt.Errorf("%s requires exactly one request_id", opts.command)
-		}
-		requestID := url.PathEscape(strings.TrimSpace(opts.commandArgs[0]))
-		if opts.command == "inspect" {
-			return http.MethodGet, "/v1/requests/" + requestID + "/proposal", nil, nil
-		}
-		return http.MethodPost, "/v1/requests/" + requestID + "/" + opts.command, nil, nil
-	case "approve":
-		if len(opts.commandArgs) < 2 || len(opts.commandArgs) > 5 || len(opts.commandArgs) == 4 || strings.TrimSpace(opts.commandArgs[0]) == "" {
-			return "", "", nil, errors.New("approve requires REQUEST_ID and LEVEL, then optionally SESSION_ID or new, then optionally RUNTIME and FOLDER")
-		}
-		level := receiver.ApprovalLevel(strings.TrimSpace(opts.commandArgs[1]))
-		if !level.Valid() {
-			return "", "", nil, errors.New("approval LEVEL must be ask_always, conversation_30m, teammate_always, or all_always")
-		}
-		input := map[string]string{"level": string(level)}
-		if len(opts.commandArgs) >= 3 {
-			if input["session_id"] = strings.TrimSpace(opts.commandArgs[2]); input["session_id"] == "" {
-				return "", "", nil, errors.New("SESSION_ID cannot be blank")
-			}
-		}
-		if len(opts.commandArgs) == 5 {
-			folder, err := filepath.Abs(opts.commandArgs[4])
-			if err != nil {
-				return "", "", nil, err
-			}
-			input["runtime"], input["work_dir"] = strings.TrimSpace(opts.commandArgs[3]), folder
-		}
-		body, err := json.Marshal(input)
-		if err != nil {
-			return "", "", nil, err
-		}
-		return http.MethodPost, "/v1/requests/" + url.PathEscape(strings.TrimSpace(opts.commandArgs[0])) + "/approve", body, nil
-	case "reply":
-		if len(opts.commandArgs) != 1 || strings.TrimSpace(opts.commandArgs[0]) == "" || strings.TrimSpace(opts.reply) == "" {
-			return "", "", nil, errors.New("reply requires exactly one REQUEST_ID and the answer on stdin")
-		}
-		body, err := json.Marshal(map[string]string{"answer": opts.reply})
-		if err != nil {
-			return "", "", nil, err
-		}
-		return http.MethodPost, "/v1/requests/" + url.PathEscape(strings.TrimSpace(opts.commandArgs[0])) + "/reply", body, nil
-	case "activity-read", "activity-remove":
-		if len(opts.commandArgs) == 0 {
-			return "", "", nil, fmt.Errorf("%s requires at least one request_id", opts.command)
-		}
-		body, err := json.Marshal(map[string][]string{"request_ids": opts.commandArgs})
-		if err != nil {
-			return "", "", nil, err
-		}
-		return http.MethodPost, "/v1/activity/" + strings.TrimPrefix(opts.command, "activity-"), body, nil
-	case "pause":
-		minutes := 0
-		if len(opts.commandArgs) > 1 {
-			return "", "", nil, errors.New("pause accepts only a number of minutes")
-		}
-		if len(opts.commandArgs) == 1 {
-			var err error
-			if minutes, err = strconv.Atoi(opts.commandArgs[0]); err != nil || minutes < 1 {
-				return "", "", nil, errors.New("pause accepts a number of minutes, or nothing to pause until you resume")
-			}
-		}
-		body, err := json.Marshal(map[string]int{"minutes": minutes})
-		return http.MethodPost, "/v1/pause", body, err
-	case "resume":
-		if len(opts.commandArgs) != 0 {
-			return "", "", nil, errors.New("resume does not accept arguments")
-		}
-		return http.MethodDelete, "/v1/pause", nil, nil
-	case "approval-grants":
-		if len(opts.commandArgs) != 0 {
-			return "", "", nil, errors.New("approval-grants does not accept arguments")
-		}
-		return http.MethodGet, "/v1/approval-grants", nil, nil
-	case "revoke-approval-grant":
-		if len(opts.commandArgs) != 1 || strings.TrimSpace(opts.commandArgs[0]) == "" {
-			return "", "", nil, errors.New("revoke-approval-grant requires exactly one grant_id")
-		}
-		return http.MethodDelete, "/v1/approval-grants/" + url.PathEscape(strings.TrimSpace(opts.commandArgs[0])), nil, nil
-	default:
-		return "", "", nil, fmt.Errorf("unsupported control command %q", opts.command)
-	}
+	return receiver.ControlTarget(opts.command, opts.commandArgs, opts.reply)
 }
 
 func approvalAuthorityFingerprint(config appconfig.Config, deviceToken string) (string, error) {

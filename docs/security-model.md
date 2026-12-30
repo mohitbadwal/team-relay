@@ -108,14 +108,23 @@ teammate's computer.
   shortening a pause stay locked. The Mac app still lists who
   is waiting: it reads the same approval-safe metadata from `pending_requests.json`,
   which any process of this user could already read. The whole request and every
-  decision stay behind the lock.
+  decision stay behind the lock, unless the person's own app asks.
+- The Mac app signs each decision with an Ed25519 key that it makes when it opens
+  and keeps only in memory. `POST /v1/click` accepts one also during a run. The
+  receiver learns the key from the first signed click that arrives while nothing
+  runs, so a running agent, which can read the control token, cannot introduce its
+  own. A signature covers the whole action, is accepted for one minute and only
+  once. An app opened during a run stays locked until that run ends. This is not a
+  boundary against a program that controls the screen, reads the memory of other
+  processes or was left behind by an earlier run.
 - A standing grant starts only requests sent less than 30 minutes ago. Ordinary
   requests wait up to eight hours by default, so an older one asks the recipient
   even when a grant covers it. One that arrived in time and waits only for the
   agent to have room still starts, unless a pause came in between.
 - While a recipient is paused, the relay refuses new requests for that device, and
   no standing grant starts one that is already waiting. Teammates see that it takes
-  no requests, not until when. A pause that cannot be read counts as one.
+  no requests, not until when. A pause that cannot be read counts as one. What the
+  person allowed before the pause still runs, also when it waits for room.
 - A pet's look is sent to teammates as one capability. It is random unless the person
   chooses their habits in Settings. Then the app reads the saved Claude Code and Codex
   chats of the last 30 days on this Mac and counts times and tool names; the counts
@@ -175,7 +184,7 @@ teammate's computer.
 - A recipient's typed reply is journaled with its decision, so crash recovery
   sends that reply and never starts the runtime. The receiver, not the runtime,
   sets `answered_by_person`, and the reply endpoint is locked while a runtime is
-  active. A process that stole the device or control credential could still forge
+  active, except for the person's own app. A process that stole the device or control credential could still forge
   it, so do not treat it as a signature.
 - A recipient may attach one of their own Claude Code sessions to an approval.
   The ID comes only from the local control interface and never reaches the relay.
@@ -202,18 +211,19 @@ teammate's computer.
 - For an interactive standing choice, the selected scope and its local grant
   are durable before the current request's relay decision is attempted. An
   ambiguous retry must reuse that choice; a conflicting click cannot replace
-  it. The receiver refuses to create an interactive approval or standing grant
-  for another request while a teammate runtime is active. Only a standing grant
-  saved before can start a second request beside it, up to `max_concurrent`, so
-  a running agent cannot approve one; the control API stays locked until every
-  run has ended. Revoking the grant
+  it. While a teammate runtime is active, the receiver creates an interactive
+  approval or standing grant for another request only from a signed click in the
+  person's own app, so a running agent cannot approve one. Otherwise only a
+  standing grant saved before starts a second request beside it. No more than
+  `max_concurrent` run at once: what the person allows beyond that stays accepted
+  at the relay, without having begun, until there is room. Revoking the grant
   writes a durable tombstone that prevents crash recovery from recreating it.
   Revocation prevents new matches but does not revoke a per-request decision
   already durably prepared under it; a later explicit approval can intentionally
   create the standing grant again.
 - While a teammate runtime is active, the authenticated loopback control server
   returns HTTP `423 Locked` for every sensitive read or mutation; authenticated
-  health remains available. This reduces the ability of the active same-user
+  health remains available, and so do stopping a run and signed clicks. This reduces the ability of the active same-user
   child to inspect or modify another request, but it is process-local defense in
   depth rather than an OS security boundary.
 - The receiver holds an exclusive operating-system lock on its private state
@@ -303,8 +313,8 @@ relay both people trust. There is no code for the two people to compare yet.
 - Recipient runtimes run under the same OS identity as the native daemon. They
   can potentially read Team Relay device and local approval credentials by
   filesystem path; environment-variable scrubbing and output redaction are not
-  a complete isolation boundary. The receiver blocks approval of a second
-  request while a runtime is active, but a hostile runtime with shell/write
+  a complete isolation boundary. The receiver blocks unsigned approval of a
+  second request while a runtime is active, but a hostile runtime with shell/write
   access may still evade process-local controls or leave a background process
   that approves requests after the run, or edit the saved grants on disk, which
   the receiver reads when it starts.

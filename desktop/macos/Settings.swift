@@ -204,7 +204,7 @@ private struct ApprovalSettings: View {
                 ForEach(grants) { grant in
                     LabeledContent { Button("Remove") { model.app.revoke(grant) }.accessibilityLabel("Remove approval for \(grant.title)") } label: { Text(grant.title); Text(grant.detail) }
                 }
-            } else { Text(model.busy ? "You can see these when your agent is free." : "You can see these when you’re connected.").foregroundStyle(.secondary) }
+            } else { Text(model.locked ? "You can see these when your agent is free." : "You can see these when you’re connected.").foregroundStyle(.secondary) }
         } header: { Text("Allowed without asking you") } footer: { Text("Removing one doesn’t stop work that is already running.").foregroundStyle(.secondary) }
         .onAppear { model.app.loadGrants() }
     }

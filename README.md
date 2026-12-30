@@ -386,15 +386,17 @@ One request may run for two hours. Then its agent is stopped, so that a stuck on
 does not block the others. To change this, set `runtime_seconds` under `receiver`
 in `config.yaml` and restart the connection.
 
-Two requests can run at once when a standing grant covers the second one. A
-request that needs your click waits until nothing runs, and turns of one
-conversation follow each other. The second request does not change your project
-folder: its agent is told to work in its own Git worktree under
+Two requests can run at once. In the Mac app you can allow, answer or decline
+another one at any time, also while your agent works. What you allow beyond that
+number starts by itself when there is room, and turns of one conversation follow
+each other. Only if you open the app while your agent already works does it wait
+for the end of that work. The command line decides only while nothing runs. A
+request that runs beside another does not change your project folder: its agent is told to work in its own Git worktree under
 `~/.team-relay/worktrees` and to name that folder and branch in its answer. Team
 Relay never deletes these copies, because they can hold unpushed work; use
 `git worktree list` and `git worktree remove` in the project. A setup from before
-this keeps one at a time until you set `max_concurrent: 2` under `receiver` in
-`config.yaml` and restart the connection. Changing it clears the standing grants,
+this keeps one at a time. To change the number, set `max_concurrent` under
+`receiver` in `config.yaml` and restart the connection. Changing it clears the standing grants,
 so choose them again.
 
 ## Answer from the session that did the work
@@ -558,7 +560,7 @@ agent CLI, repositories, memories, MCP configuration, credentials, and approval
 workflow. In the current preview, approval is through the local CLI/control
 endpoint rather than a packaged tray or system-notification UI. While a
 teammate runtime is active, every sensitive loopback control endpoint returns
-HTTP `423 Locked`; only authenticated health remains available.
+HTTP `423 Locked`, except for what the Mac app signed for its person.
 
 This is defense in depth, not an isolation boundary: the runtime shares the
 workstation user's OS identity, can potentially read Team Relay's own device or

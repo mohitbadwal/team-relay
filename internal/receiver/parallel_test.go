@@ -273,3 +273,83 @@ func TestReadOnlyRunBesideAnotherNeedsNoFolder(t *testing.T) {
 	r.end("first")
 	r.end("second")
 }
+
+func TestWhatThePersonAllowsRunsBesideTheOthers(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite,
+		parallelRequest("first", "conv_1", "alice"), parallelRequest("second", "conv_2", "bob"),
+		parallelRequest("third", "conv_3", "carol"), parallelRequest("stopped", "conv_4", "carol"))
+	for _, requestID := range []string{"first", "second", "third", "stopped"} {
+		r.arrive(requestID)
+	}
+	r.allow("first", ApprovalLevelAskAlways)
+	if request := r.mustStart("first"); request.WorktreeRoot != "" {
+		t.Fatalf("a request that runs alone was sent to %q", request.WorktreeRoot)
+	}
+	r.allow("second", ApprovalLevelTeammateAlways)
+	if request := r.mustStart("second"); request.WorktreeRoot == "" {
+		t.Fatal("two requests work in the same folder")
+	}
+
+	// Two run at once here, so these wait their turn without another click.
+	r.allow("third", ApprovalLevelAskAlways)
+	r.allow("stopped", ApprovalLevelAskAlways)
+	r.mustShow("third", protocol.StatusAccepted)
+	r.mustShow("stopped", protocol.StatusAccepted)
+	select {
+	case request := <-r.started:
+		t.Fatalf("%s started although two run", request.RequestID)
+	case <-time.After(50 * time.Millisecond):
+	}
+	// Stopping one that waits does not take until the others end.
+	if err := r.service.Stop("stopped"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-r.relay.submitted:
+		if result.State != protocol.StatusFailed || result.Error != errStopped.Error() {
+			t.Fatalf("result = %+v", result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the requester does not hear that it was stopped")
+	}
+
+	r.end("first")
+	if request := r.mustStart("third"); request.WorktreeRoot == "" {
+		t.Fatal("the third request works in the project folder although another still runs")
+	}
+	r.mustShow("third", protocol.StatusRunning)
+	r.end("second")
+	r.end("third")
+}
+
+func TestTurnsOfOneConversationFollowEachOther(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("next", "conv_1", "alice"))
+	r.arrive("first")
+	r.arrive("next")
+	r.allow("first", ApprovalLevelAskAlways)
+	r.mustStart("first")
+	if _, err := r.service.ApproveWith(person(), "next", ApprovalLevelAskAlways, Choice{SessionID: NewChat}); err == nil {
+		t.Fatal("the place of a conversation changed while its agent works there")
+	}
+	r.allow("next", ApprovalLevelAskAlways)
+	r.mustShow("next", protocol.StatusAccepted)
+	r.end("first")
+	if request := r.mustStart("next"); request.WorktreeRoot != "" {
+		t.Fatalf("the next turn works in %q, not where the first one did", request.WorktreeRoot)
+	}
+	r.end("next")
+}
+
+func (r *parallelReceiver) mustShow(requestID string, status protocol.RequestStatus) {
+	r.Helper()
+	var shown []ActivityEntry
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(time.Millisecond) {
+		shown, _ = ReadActivity(filepath.Dir(r.pending.path))
+		for _, entry := range shown {
+			if entry.RequestID == requestID && entry.Status == status && entry.FinishedAt == nil {
+				return
+			}
+		}
+	}
+	r.Fatalf("%s is not shown as %s: %+v", requestID, status, shown)
+}

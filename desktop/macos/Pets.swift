@@ -230,7 +230,8 @@ final class PetScreen {
         }
         for item in model.activity where !item.sent && item.finished == nil {
             guard let pet = model.looks[item.requester] else { continue }
-            guests.append((item.id, PetScene(pet: pet, request: item.id, title: "Your agent is working for \(item.requester)", detail: item.title, quiet: !asks)))
+            let waits = item.status == "accepted" // Allowed, but there is no room yet.
+            guests.append((item.id, PetScene(pet: pet, holding: waits ? .note : .nothing, request: item.id, title: waits ? "\(item.requester)’s request starts by itself soon" : "Your agent is working for \(item.requester)", detail: item.title, quiet: !asks)))
         }
         return scenes + guests.prefix(most)
     }
@@ -263,7 +264,9 @@ extension RelayApp {
     // Never while this screen is shared: a request is between two people.
     func showPets() {
         // Teammates are otherwise listed only while the window is open.
-        if model.pet?.off == false, model.incoming.contains(where: { item in !model.people.contains { $0.id == item.agent } }), Date().timeIntervalSince(peopleAsked) > 60 { loadPeople() }
+        func known(_ key: String) -> Bool { model.looks[key] != nil || model.people.contains { $0.id == key || $0.name == key } }
+        let unknown = model.incoming.contains { !known($0.agent) } || model.activity.contains { !$0.sent && $0.finished == nil && !known($0.requester) }
+        if model.pet?.off == false, unknown, Date().timeIntervalSince(peopleAsked) > 60 { loadPeople() }
         pets.update(model, visible: enrolled && screenHost == nil) { scene in
             if let request = scene.request { self.model.place = .request(request) } else { self.model.settingsTab = .pet; self.model.place = .settings } // Its card.
             self.showMain()
