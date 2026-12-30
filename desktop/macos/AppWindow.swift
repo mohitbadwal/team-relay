@@ -172,6 +172,7 @@ final class AppModel: ObservableObject {
     @Published var reminders: [String: Date] = [:] // Requests to be reminded of, and when.
     @Published var pet: OwnPet?
     var looks: [String: Pet] = [:] // The last known pet of each teammate, by agent and by name.
+    var bannered = Set<String>() // Requests that a banner told about, so that no pet says it again.
     @Published var notice: Notice?   // Something ended; stays until dismissed.
     @Published var place: Place? { didSet { if place != oldValue { app.opened() } } }
     @Published var settingsTab = SettingsTab.general
@@ -1263,17 +1264,25 @@ extension RelayApp {
     }
     private func tellPerson(_ id: String, _ title: String, _ body: String, kind: String, canAnswer: Bool = true) {
         guard Bundle.main.bundleIdentifier != nil, !inFront(id) else { return }
+        // Either the pet or a banner. With the pet, the notification goes to the list
+        // in silence, and the tone comes from here.
+        model.bannered.remove(id); showPets()
+        let pet = pets.tells(id)
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized else {
                 // Someone may be waiting, so never stay silent. The menu bar shows the count.
-                DispatchQueue.main.async { self.play(kind); NSApp.requestUserAttention(.informationalRequest) }
+                DispatchQueue.main.async { self.play(kind); if !pet { NSApp.requestUserAttention(.informationalRequest) } }
                 return
+            }
+            DispatchQueue.main.async {
+                if pet { if settings.soundSetting != .disabled { self.play(kind) } }
+                else if settings.alertStyle != .none { self.model.bannered.insert(id); self.showPets() }
             }
             let content = UNMutableNotificationContent()
             content.title = title; content.body = body; content.categoryIdentifier = canAnswer ? kind : "" // No buttons that would be refused.
             // macOS plays the tone, so that Focus and the volume of alerts apply.
-            content.sound = self.toneFile(kind) == nil ? .default : UNNotificationSound(named: UNNotificationSoundName("\(kind).caf"))
+            if pet { content.interruptionLevel = .passive } else { content.sound = self.toneFile(kind) == nil ? .default : UNNotificationSound(named: UNNotificationSoundName("\(kind).caf")) }
             center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
         }
     }
@@ -1292,7 +1301,7 @@ extension RelayApp {
         center.setNotificationCategories([UNNotificationCategory(identifier: "request", actions: [decline], intentIdentifiers: []),
             UNNotificationCategory(identifier: "screen", actions: [UNNotificationAction(identifier: "join", title: "Join", options: .foreground), decline], intentIdentifiers: [])])
     }
-    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done([.banner, .sound]) }
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) { done(notification.request.content.interruptionLevel == .passive ? .list : [.banner, .sound]) }
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         let id = response.notification.request.identifier, action = response.actionIdentifier
         DispatchQueue.main.async {

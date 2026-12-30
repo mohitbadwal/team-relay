@@ -131,7 +131,8 @@ progress goes on. In a terminal, `team-relay-agent pause 60`, `pause` and `resum
 the same.
 
 Everyone has a pet, and no two in a team look the same. Yours carries a request to
-your teammate's screen, waits there and brings the answer back; a click opens it. It
+your teammate's screen, waits there and brings the answer back; a click opens it. When you see a pet bring
+something, no banner shows as well; the notification is only in the list. It
 sits on the desktop behind your windows, naps while you are paused and hides while
 you share your screen with Team Relay; a call in another app may show it. In **Settings → Pet** you can let its look come from how
 you use your agent, see on its card why it looks that way, or turn pets off.

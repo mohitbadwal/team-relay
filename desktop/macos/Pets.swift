@@ -115,7 +115,7 @@ struct PetScene: Equatable {
     var asleep = false, holding = Pet.Holding.nothing
     var request: String?      // Opened by a click.
     var title = "", detail = "" // Said once, when it arrives or when this changes.
-    var quiet = false         // This person turned such notifications off.
+    var quiet = false         // Such notifications are off, or a banner told it.
 }
 
 final class PetState: ObservableObject {
@@ -177,7 +177,7 @@ final class PetWindow {
         let quiet = DispatchWorkItem { [weak self] in self?.settle() }
         self.quiet = quiet; DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: quiet)
     }
-    func show(_ scene: PetScene) { let news = scene.title != state.scene.title && !leaving; state.scene = scene; if news && !state.walking { talk() } }
+    func show(_ scene: PetScene) { let news = (scene.title, scene.request) != (state.scene.title, state.scene.request) && !leaving; state.scene = scene; if news && !state.walking { talk() } else if scene.quiet && state.talking { settle() } }
     func appear(at point: NSPoint, from start: NSPoint?) {
         guard let start = start else { panel.setFrameOrigin(point); talk(); return }
         panel.setFrameOrigin(start); panel.level = .floating; panel.orderFrontRegardless()
@@ -190,6 +190,8 @@ final class PetWindow {
         walk(to: point) { self.close(); done() }
     }
     var view: NSView? { panel.contentView }
+    // It says something now or on arrival, where the person is. That includes full-screen apps.
+    var tells: Bool { !leaving && !state.scene.quiet && !state.scene.title.isEmpty && (state.talking || state.walking) && panel.isOnActiveSpace }
     var frame: NSRect { panel.frame }
     var shown: Bool { panel.isVisible }
     func close() { quiet?.cancel(); panel.orderOut(nil) }
@@ -212,12 +214,18 @@ final class PetScreen {
     private var started = false
     var ground: NSRect { NSScreen.screens.first?.visibleFrame ?? .zero }
 
+    // Whether the person sees a pet bring this, so that nothing else has to tell them.
+    func tells(_ request: String) -> Bool {
+        let session = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return session?["CGSSessionScreenIsLocked"] == nil && windows.values.contains { $0.state.scene.request == request && $0.tells }
+    }
+
     static func scenes(_ model: AppModel, visible: Bool) -> [(id: String, scene: PetScene)] {
         guard visible, model.enrolled, model.loaded, let mine = model.pet, !mine.off else { return [] }
         var scenes: [(String, PetScene)] = []
         let sent = model.activity.filter(\.sent)
         if let back = sent.first(where: { $0.unread && $0.finished != nil }) {
-            scenes.append((own, PetScene(pet: mine.pet, holding: back.status == "completed" ? .answer : .nothing, request: back.id, title: back.headline, detail: back.title, quiet: !model.app.wants("notifyAnswers"))))
+            scenes.append((own, PetScene(pet: mine.pet, holding: back.status == "completed" ? .answer : .nothing, request: back.id, title: back.headline, detail: back.title, quiet: !model.app.wants("notifyAnswers") || model.bannered.contains(back.id))))
         } else if !model.running || !sent.contains(where: { $0.finished == nil }) { // Otherwise it is out with a request.
             scenes.append((own, PetScene(pet: mine.pet, asleep: !model.running || model.pause != nil)))
         }
@@ -226,7 +234,7 @@ final class PetScreen {
         var guests: [(String, PetScene)] = []
         for item in model.incoming where !model.later(item) && model.pause == nil {
             guard let pet = model.looks[item.agent] else { continue }
-            guests.append((item.id, PetScene(pet: pet, holding: .note, request: item.id, title: item.isScreen ? "\(item.name) wants to show you a screen" : item.title, detail: "From \(item.name)" + (item.queued ? ", starts when your agent has room" : ""), quiet: !asks)))
+            guests.append((item.id, PetScene(pet: pet, holding: .note, request: item.id, title: item.isScreen ? "\(item.name) wants to show you a screen" : item.title, detail: "From \(item.name)" + (item.queued ? ", starts when your agent has room" : ""), quiet: !asks || model.bannered.contains(item.id))))
         }
         for item in model.activity where !item.sent && item.finished == nil {
             guard let pet = model.looks[item.requester] else { continue }
