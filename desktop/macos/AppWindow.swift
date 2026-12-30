@@ -1028,7 +1028,7 @@ extension RelayApp {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 620), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Team Relay"; window.isReleasedWhenClosed = false; window.contentMinSize = NSSize(width: 740, height: 460)
         window.contentView = NSHostingView(rootView: MainView(model: model))
-        window.center(); window.setFrameAutosaveName("window"); mainWindow = window
+        window.center(); window.setFrameAutosaveName("window"); mainWindow = window; window.delegate = self
     }
 
     @objc func showMain() {
