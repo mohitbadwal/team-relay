@@ -272,7 +272,7 @@ private struct Sidebar: View {
             if !needsYou.isEmpty { Section("Needs you") { ForEach(needsYou) { row(.request($0.id), $0.name, $0.isScreen ? "Wants to show you a screen" : $0.title, $0.name + ($0.about.isEmpty ? "" : ", " + $0.about)) } } }
             if !working.isEmpty { Section("Working now") { ForEach(working) { row(.request($0.id), $0.requester, $0.title, $0.sent ? "\($0.requester)’s agent, for you" : "Your agent, for \($0.requester)", spins: true) } } }
             if !waiting.isEmpty || !queued.isEmpty { Section("Waiting") {
-                ForEach(queued) { row(.request($0.id), $0.name, $0.title, "From \($0.name), starts when your agent is free") }
+                ForEach(queued) { row(.request($0.id), $0.name, $0.title, "\($0.name), starts by itself") }
                 ForEach(waiting) { row(.request($0.id), $0.requester, $0.title, "For \($0.requester) to \($0.forPerson ? "answer" : "allow it")") }
             } }
             Section("People") {
