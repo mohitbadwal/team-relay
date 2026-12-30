@@ -55,6 +55,10 @@ func TestHabitsAreCountedFromTimesAndToolNames(t *testing.T) {
 	if look != (receiver.PetLook{Animal: "fox", Marking: "socks", Wears: "glasses", Color: 20, Accent: 215}) || len(why) != 3 {
 		t.Fatalf("look = %+v, %+v", look, why)
 	}
+	if why[0].Proof != "100% of your messages are sent between 5 and 10 pm" || !why[0].Bars[2].Won || why[0].Bars[2].Count != 100 ||
+		why[2].Proof != "2 web lookups in 30 days" || !why[2].Bars[0].Won {
+		t.Fatalf("reasons = %+v", why)
+	}
 }
 
 func TestNobodyInATeamHasTheSamePet(t *testing.T) {
@@ -122,7 +126,7 @@ func TestPetKeepsItsAnimalAndColor(t *testing.T) {
 	if err := receiver.WritePet(a.settings.StateDir, made); err != nil {
 		t.Fatal(err)
 	}
-	if later := pet(); later.Look.Animal != "owl" || later.Look.Color != first.Look.Color || later.Look.Wears != "cap" || len(later.Why) != 3 || later.Why[0] != made.Why[0] {
+	if later := pet(); later.Look.Animal != "owl" || later.Look.Color != first.Look.Color || later.Look.Wears != "cap" || len(later.Why) != 3 || later.Why[0].Habit != made.Why[0].Habit {
 		t.Fatalf("a month later = %+v", later)
 	}
 }

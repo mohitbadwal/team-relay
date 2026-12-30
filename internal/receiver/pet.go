@@ -66,9 +66,18 @@ type Pet struct {
 	Why    []PetReason `json:"why,omitempty"`
 }
 
+// PetReason is why a pet has a trait, with the counts that decided it.
 type PetReason struct {
-	Trait string `json:"trait"`
-	Habit string `json:"habit"`
+	Trait string   `json:"trait"`
+	Habit string   `json:"habit"`
+	Proof string   `json:"proof,omitempty"`
+	Bars  []PetBar `json:"bars,omitempty"`
+}
+
+type PetBar struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+	Won   bool   `json:"won,omitempty"`
 }
 
 func petPath(stateDir string) string { return filepath.Join(stateDir, "pet.json") }

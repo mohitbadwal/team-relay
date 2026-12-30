@@ -133,8 +133,8 @@ the same.
 Everyone has a pet, and no two in a team look the same. Yours carries a request to
 your teammate's screen, waits there and brings the answer back; a click opens it. It
 sits on the desktop behind your windows, naps while you are paused and hides while
-you share your screen. In **Settings → General** you can let its look come from how
-you use your agent, or turn pets off.
+you share your screen. In **Settings → Pet** you can let its look come from how
+you use your agent, see on its card why it looks that way, or turn pets off.
 
 Stopping the connection stops receiving work; it does not uninstall the outgoing
 MCP. Quitting the app leaves the connection running. Starting the native

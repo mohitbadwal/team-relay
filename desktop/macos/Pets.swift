@@ -94,11 +94,18 @@ struct Pet: Hashable {
 }
 // This person's own, and what its look comes from.
 struct OwnPet: Equatable {
-    let pet: Pet, off: Bool, fromHabits: Bool, why: [[String]]
+    struct Bar: Hashable { let name: String, count: Int, won: Bool }
+    struct Reason: Hashable { let trait: String, habit: String, proof: String, bars: [Bar] }
+    let pet: Pet, off: Bool, fromHabits: Bool, why: [Reason]
+    // What it is good at, by what it wears.
+    var title: String { (["glasses": "Scout", "headphones": "Captain", "flower": "Artist", "cap": "Builder"][pet.wears] ?? "") + " " + pet.animal.capitalized }
     init?(_ value: Any?) {
         guard let value = value as? [String: Any], let pet = Pet(look: value["look"]) else { return nil }
         self.pet = pet; off = value["off"] as? Bool ?? false; fromHabits = value["from"] as? String == "habits"
-        why = (value["why"] as? [[String: Any]] ?? []).map { [$0["trait"] as? String ?? "", $0["habit"] as? String ?? ""] }
+        why = (value["why"] as? [[String: Any]] ?? []).map { reason in
+            func text(_ key: String) -> String { reason[key] as? String ?? "" }
+            return Reason(trait: text("trait"), habit: text("habit"), proof: text("proof"), bars: (reason["bars"] as? [[String: Any]] ?? []).map { Bar(name: $0["name"] as? String ?? "", count: $0["count"] as? Int ?? 0, won: $0["won"] as? Bool ?? false) })
+        }
     }
 }
 
@@ -146,17 +153,18 @@ private struct PetView: View {
 
 final class PetWindow {
     static let size = NSSize(width: 230, height: 180)
-    let state: PetState
+    let state: PetState, click: () -> Void
     private let panel: NSPanel
     private var leaving = false, quiet: DispatchWorkItem?
 
     init(_ scene: PetScene, open: @escaping (PetScene) -> Void) {
-        let state = PetState(scene); self.state = state
+        let state = PetState(scene), click = { open(state.scene) }
+        self.state = state; self.click = click
         panel = NSPanel(contentRect: NSRect(origin: .zero, size: PetWindow.size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = false; panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
         panel.sharingType = .none // Not in a picture or a call.
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        panel.contentView = NSHostingView(rootView: PetView(state: state) { open(state.scene) })
+        panel.contentView = NSHostingView(rootView: PetView(state: state, open: click))
     }
     // On the desktop, windows cover it. It comes to the front only to say something.
     private func settle() { state.talking = false; panel.level = NSWindow.Level(Int(CGWindowLevelForKey(.desktopIconWindow)) + 1); panel.orderFrontRegardless() }
@@ -251,7 +259,7 @@ extension RelayApp {
         // Teammates are otherwise listed only while the window is open.
         if model.pet?.off == false, model.incoming.contains(where: { item in !model.people.contains { $0.id == item.agent } }), Date().timeIntervalSince(peopleAsked) > 60 { loadPeople() }
         pets.update(model, visible: enrolled && screenHost == nil) { scene in
-            if let request = scene.request { self.model.place = .request(request) }
+            if let request = scene.request { self.model.place = .request(request) } else { self.model.settingsTab = .pet; self.model.place = .settings } // Its card.
             self.showMain()
         }
     }
@@ -265,23 +273,57 @@ extension RelayApp {
     }
 }
 
+// Why it looks the way it does. Only its owner sees this.
+struct PetCard: View {
+    let mine: OwnPet
+    @Environment(\.colorScheme) private var scheme
+    private var coat: Color { Color(hue: Double(mine.pet.color) / 360, saturation: 0.55, brightness: 0.82) }
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 2) {
+                Image(nsImage: mine.pet.image()).resizable().frame(width: 120, height: 140).accessibilityLabel("Your pet, a \(mine.pet.animal)")
+                Text(mine.fromHabits ? mine.title : mine.pet.animal.capitalized).font(.title2.weight(.semibold)).padding(.top, 6)
+                Text(mine.fromHabits ? "Made from your last 30 days" : "A random one. Nobody else in your team has the same.").foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 16).background(coat.opacity(scheme == .dark ? 0.22 : 0.18))
+            if mine.fromHabits { ForEach(mine.why, id: \.self) { why in Divider(); row(why) } }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12)).overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(coat.opacity(0.6), lineWidth: 1.5))
+    }
+    private func row(_ why: OwnPet.Reason) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(why.trait).fontWeight(.semibold).frame(width: 92, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(why.habit)
+                Text(why.proof).font(.callout).foregroundStyle(.secondary)
+                if !why.bars.isEmpty {
+                    let most = max(1, why.bars.map(\.count).max() ?? 1), percent = why.trait == mine.why.first?.trait
+                    VStack(spacing: 4) {
+                        ForEach(why.bars, id: \.self) { bar in
+                            HStack(spacing: 8) {
+                                Text(bar.name).foregroundColor(bar.won ? .primary : .secondary).frame(width: 112, alignment: .leading)
+                                GeometryReader { space in Capsule().fill(bar.won ? coat : Color.secondary.opacity(0.35)).frame(width: max(4, space.size.width * CGFloat(bar.count) / CGFloat(most))) }.frame(height: 6)
+                                Text(percent ? "\(bar.count)%" : bar.count.formatted()).monospacedDigit().foregroundColor(bar.won ? .primary : .secondary).frame(width: 48, alignment: .trailing)
+                            }.accessibilityElement(children: .combine)
+                        }
+                    }.font(.callout).padding(.top, 5)
+                }
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(12)
+    }
+}
+
 struct PetSettings: View {
     @ObservedObject var model: AppModel
     @State private var working = false
     @State private var problem = ""
     private func change(_ to: String) { working = true; problem = ""; model.app.loadPet(to) { problem = $0; working = false } }
     var body: some View {
-        Section("Your pet") {
+        Section {
             if let mine = model.pet {
                 Toggle(isOn: Binding(get: { !mine.off }, set: { change($0 ? "on" : "off") })) { Text("Show pets"); Text("Yours carries your requests to teammates and brings the answers back. Off, you see none and teammates don’t see yours.") }
                 if !mine.off {
-                    HStack(spacing: 14) {
-                        Image(nsImage: mine.pet.image()).resizable().frame(width: 72, height: 84).accessibilityLabel("Your pet, a \(mine.pet.animal)")
-                        VStack(alignment: .leading, spacing: 3) {
-                            if mine.fromHabits { ForEach(mine.why, id: \.self) { why in Text("\(Text(why[0]).fontWeight(.semibold))  \(Text(why[1]).foregroundColor(.secondary))") } }
-                            else { Text("A random one. Nobody else in your team has the same.").foregroundStyle(.secondary) }
-                        }
-                    }
+                    PetCard(mine: mine)
                     Picker("Its look comes from", selection: Binding(get: { mine.fromHabits }, set: { change($0 ? "habits" : "random") })) {
                         Text("Chance").tag(false); Text("How I use my agent").tag(true)
                     }

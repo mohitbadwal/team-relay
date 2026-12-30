@@ -184,66 +184,83 @@ func (h habits) dress(look receiver.PetLook) (receiver.PetLook, []receiver.PetRe
 		}
 		return sum
 	}
+	share := func(count int) int { return (count*100 + h.messages/2) / max(1, h.messages) }
 	times := []struct {
-		animal, when string
-		count        int
+		animal, name, when, hours string
+		count                     int
 	}{
-		{"bunny", "You are busiest in the morning", between(5, 12)},
-		{"bear", "You are busiest in the afternoon", between(12, 17)},
-		{"fox", "You are busiest in the evening", between(17, 22)},
-		{"owl", "You are busiest at night", between(22, 5)},
+		{"bunny", "Morning", "You are busiest in the morning", "between 5 am and noon", between(5, 12)},
+		{"bear", "Afternoon", "You are busiest in the afternoon", "between noon and 5 pm", between(12, 17)},
+		{"fox", "Evening", "You are busiest in the evening", "between 5 and 10 pm", between(17, 22)},
+		{"owl", "Night", "You are busiest at night", "between 10 pm and 5 am", between(22, 5)},
 	}
-	busiest := times[0]
-	for _, time := range times {
-		if time.count > busiest.count {
-			busiest = time
+	busiest := 0
+	for index, time := range times {
+		if time.count > times[busiest].count {
+			busiest = index
 		}
 	}
-	look.Animal = busiest.animal
-	animal := busiest.when
+	top := times[busiest]
+	look.Animal = top.animal
+	animal := receiver.PetReason{Habit: top.when, Proof: fmt.Sprintf("%d%% of your messages are sent %s", share(top.count), top.hours)}
+	won := true
 	if len(h.days) < 8 {
-		look.Animal, animal = "frog", "You use your agent on a few busy days"
-	} else if busiest.count*20 < h.messages*7 { // Under 35%.
-		look.Animal, animal = "cat", "You work at any time of the day"
+		look.Animal, won = "frog", false
+		animal.Habit, animal.Proof = "You use your agent on a few busy days", fmt.Sprintf("Active on %d of the last %d days", len(h.days), habitDays)
+	} else if top.count*20 < h.messages*7 { // Under 35%.
+		look.Animal, won = "cat", false
+		animal.Habit, animal.Proof = "You work at any time of the day", "No part of the day stands out"
+	}
+	for index, time := range times {
+		animal.Bars = append(animal.Bars, receiver.PetBar{Name: time.name, Count: share(time.count), Won: won && index == busiest})
 	}
 
 	open := 0
 	for _, chats := range h.chats {
 		open += len(chats)
 	}
-	marking := ""
-	switch average := float64(open) / float64(max(1, len(h.chats))); {
+	average := float64(open) / float64(max(1, len(h.chats)))
+	marking := receiver.PetReason{Proof: fmt.Sprintf("%.1f chats in an hour you work, on average", average)}
+	switch {
 	case average < 1.5:
-		look.Marking, marking = "none", "You have one chat going at a time"
+		look.Marking, marking.Habit = "none", "You have one chat going at a time"
 	case average < 2.5:
-		look.Marking, marking = "socks", "You keep about 2 chats going at once"
+		look.Marking, marking.Habit = "socks", "You keep about 2 chats going at once"
 	default:
-		look.Marking, marking = "stripes", fmt.Sprintf("You keep about %.0f chats going at once", average)
+		look.Marking, marking.Habit = "stripes", fmt.Sprintf("You keep about %.0f chats going at once", average)
 	}
 
-	wears := "Your agent mostly changes code"
-	look.Wears = "cap"
-	most := h.changes / 10
-	for _, use := range []struct {
-		wears, habit string
-		count        int
+	// Every agent changes code, so that counts only when it does little else.
+	uses := []struct {
+		wears, name, habit, proof string
+		count                     int
 	}{
-		{"glasses", "Your agent looks a lot up on the web", h.lookups},
-		{"headphones", "Your agent hands a lot to helpers", h.helpers},
-		{"flower", "Your agent makes a lot of pages", h.pages},
-	} {
+		{"glasses", "Looking things up", "Your agent looks a lot up on the web", "%d web lookups in %d days", h.lookups},
+		{"headphones", "Using helpers", "Your agent hands a lot to helpers", "%d jobs handed to helpers in %d days", h.helpers},
+		{"flower", "Making pages", "Your agent makes a lot of pages", "%d pages made or updated in %d days", h.pages},
+	}
+	look.Wears = "cap"
+	wears := receiver.PetReason{Habit: "Your agent mostly changes code", Proof: fmt.Sprintf("%d code changes in %d days", h.changes, habitDays)}
+	most := h.changes / 10
+	for _, use := range uses {
 		if use.count > most {
-			look.Wears, wears, most = use.wears, use.habit, use.count
+			look.Wears, most = use.wears, use.count
+			wears.Habit, wears.Proof = use.habit, fmt.Sprintf(use.proof, use.count, habitDays)
 		}
 	}
-	title := func(word string) string { return strings.ToUpper(word[:1]) + word[1:] }
-	reasons := []receiver.PetReason{{Trait: title(look.Animal), Habit: animal}}
-	if look.Marking == "none" {
-		reasons = append(reasons, receiver.PetReason{Trait: "Plain", Habit: marking})
-	} else {
-		reasons = append(reasons, receiver.PetReason{Trait: title(look.Marking), Habit: marking})
+	if look.Wears == "cap" {
+		wears.Bars = append(wears.Bars, receiver.PetBar{Name: "Changing code", Count: h.changes, Won: true})
 	}
-	return look, append(reasons, receiver.PetReason{Trait: title(look.Wears), Habit: wears})
+	for _, use := range uses {
+		wears.Bars = append(wears.Bars, receiver.PetBar{Name: use.name, Count: use.count, Won: use.wears == look.Wears})
+	}
+
+	title := func(word string) string { return strings.ToUpper(word[:1]) + word[1:] }
+	animal.Trait, marking.Trait, wears.Trait = title(look.Animal), title(look.Marking), title(look.Wears)
+	if look.Marking == "none" {
+		marking.Trait = "Plain"
+	}
+	return look, []receiver.PetReason{animal, marking, wears}
 }
 
 func readHabits(now time.Time) (habits, error) {

@@ -33,7 +33,7 @@ struct Grant: Identifiable, Equatable {
         }
     }
 }
-enum SettingsTab: String, CaseIterable { case general = "General", agent = "Agent", approvals = "Approvals", connection = "Connection" }
+enum SettingsTab: String, CaseIterable { case general = "General", pet = "Pet", agent = "Agent", approvals = "Approvals", connection = "Connection" }
 
 private func permissionText(_ mode: String) -> String {
     mode == "read_only" ? "Your agent can look at files. It can’t change anything or run commands."
@@ -103,7 +103,8 @@ struct SettingsView: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize().padding(.top, 16)
             Form {
                 switch model.settingsTab {
-                case .general: GeneralSettings(model: model); PetSettings(model: model)
+                case .general: GeneralSettings(model: model)
+                case .pet: PetSettings(model: model)
                 case .agent: AgentSettings(model: model)
                 case .approvals: ApprovalSettings(model: model)
                 case .connection: ConnectionSettings(model: model)

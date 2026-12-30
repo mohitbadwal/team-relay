@@ -12,7 +12,7 @@ func TestTeammatesLearnOnlyThePetsLook(t *testing.T) {
 	r := newParallelReceiver(t, relayruntime.PolicyReadOnly)
 	before := r.service.currentHeartbeat().Capabilities
 	look := PetLook{Animal: "fox", Marking: "stripes", Wears: "glasses", Color: 20, Accent: 215}
-	pet := Pet{Look: look, From: "habits", MadeAt: time.Now(), Why: []PetReason{{"Fox", "You are busiest in the evening"}}}
+	pet := Pet{Look: look, From: "habits", MadeAt: time.Now(), Why: []PetReason{{Trait: "Fox", Habit: "You are busiest in the evening"}}}
 	if err := WritePet(r.service.stateDir(), pet); err != nil {
 		t.Fatal(err)
 	}
