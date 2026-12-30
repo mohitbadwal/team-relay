@@ -172,6 +172,7 @@ final class AppModel: ObservableObject {
     @Published var reminders: [String: Date] = [:] // Requests to be reminded of, and when.
     @Published var pet: OwnPet?
     var looks: [String: Pet] = [:] // The last known pet of each teammate, by agent and by name.
+    var bannered = Set<String>() // Requests that a banner told about, so that no pet says it again.
     @Published var notice: Notice?   // Something ended; stays until dismissed.
     @Published var place: Place? { didSet { if place != oldValue { app.opened() } } }
     @Published var settingsTab = SettingsTab.general
@@ -1265,15 +1266,18 @@ extension RelayApp {
         guard Bundle.main.bundleIdentifier != nil, !inFront(id) else { return }
         // Either the pet or a banner. With the pet, the notification goes to the list
         // in silence, and the tone comes from here.
-        showPets()
+        model.bannered.remove(id); showPets()
         let pet = pets.tells(id)
-        if pet { play(kind) }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             guard settings.authorizationStatus == .authorized else {
                 // Someone may be waiting, so never stay silent. The menu bar shows the count.
-                if !pet { DispatchQueue.main.async { self.play(kind); NSApp.requestUserAttention(.informationalRequest) } }
+                DispatchQueue.main.async { self.play(kind); if !pet { NSApp.requestUserAttention(.informationalRequest) } }
                 return
+            }
+            DispatchQueue.main.async {
+                if pet { if settings.soundSetting != .disabled { self.play(kind) } }
+                else if settings.alertStyle != .none { self.model.bannered.insert(id); self.showPets() }
             }
             let content = UNMutableNotificationContent()
             content.title = title; content.body = body; content.categoryIdentifier = canAnswer ? kind : "" // No buttons that would be refused.

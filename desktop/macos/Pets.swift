@@ -115,7 +115,7 @@ struct PetScene: Equatable {
     var asleep = false, holding = Pet.Holding.nothing
     var request: String?      // Opened by a click.
     var title = "", detail = "" // Said once, when it arrives or when this changes.
-    var quiet = false         // This person turned such notifications off.
+    var quiet = false         // Such notifications are off, or a banner told it.
 }
 
 final class PetState: ObservableObject {
@@ -190,7 +190,7 @@ final class PetWindow {
         walk(to: point) { self.close(); done() }
     }
     var view: NSView? { panel.contentView }
-    // It says something now or on arrival, and not behind a full-screen app.
+    // It says something now or on arrival, where the person is. That includes full-screen apps.
     var tells: Bool { !leaving && !state.scene.quiet && !state.scene.title.isEmpty && (state.talking || state.walking) && panel.isOnActiveSpace }
     var frame: NSRect { panel.frame }
     var shown: Bool { panel.isVisible }
@@ -225,7 +225,7 @@ final class PetScreen {
         var scenes: [(String, PetScene)] = []
         let sent = model.activity.filter(\.sent)
         if let back = sent.first(where: { $0.unread && $0.finished != nil }) {
-            scenes.append((own, PetScene(pet: mine.pet, holding: back.status == "completed" ? .answer : .nothing, request: back.id, title: back.headline, detail: back.title, quiet: !model.app.wants("notifyAnswers"))))
+            scenes.append((own, PetScene(pet: mine.pet, holding: back.status == "completed" ? .answer : .nothing, request: back.id, title: back.headline, detail: back.title, quiet: !model.app.wants("notifyAnswers") || model.bannered.contains(back.id))))
         } else if !model.running || !sent.contains(where: { $0.finished == nil }) { // Otherwise it is out with a request.
             scenes.append((own, PetScene(pet: mine.pet, asleep: !model.running || model.pause != nil)))
         }
@@ -234,7 +234,7 @@ final class PetScreen {
         var guests: [(String, PetScene)] = []
         for item in model.incoming where !model.later(item) && model.pause == nil {
             guard let pet = model.looks[item.agent] else { continue }
-            guests.append((item.id, PetScene(pet: pet, holding: .note, request: item.id, title: item.isScreen ? "\(item.name) wants to show you a screen" : item.title, detail: "From \(item.name)" + (item.queued ? ", starts when your agent has room" : ""), quiet: !asks)))
+            guests.append((item.id, PetScene(pet: pet, holding: .note, request: item.id, title: item.isScreen ? "\(item.name) wants to show you a screen" : item.title, detail: "From \(item.name)" + (item.queued ? ", starts when your agent has room" : ""), quiet: !asks || model.bannered.contains(item.id))))
         }
         for item in model.activity where !item.sent && item.finished == nil {
             guard let pet = model.looks[item.requester] else { continue }
