@@ -110,7 +110,8 @@ teammate's computer.
   decision stay behind the lock.
 - A standing grant starts only requests sent less than 30 minutes ago. Ordinary
   requests wait up to eight hours by default, so an older one asks the recipient
-  even when a grant covers it.
+  even when a grant covers it. One that arrived in time and waits only for the
+  agent to have room still starts.
 - Approval grants are private recipient-local state. The requester cannot ask
   for, select, or inspect them. `ask_always` authorizes only the current request
   and stores no grant. `conversation_30m` is bound to the conversation and its

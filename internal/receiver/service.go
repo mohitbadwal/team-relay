@@ -896,7 +896,8 @@ func (s *Service) ensurePreparedStandingGrant(requestID string, operation mutati
 
 // maxUnattendedAge is how old a request may be for a saved approval to start it.
 // Requests wait for hours, and nobody expects an old one to run by itself when a
-// computer wakes up.
+// computer wakes up. One that arrived in time and only waits for the agent to have
+// room keeps its approval: a run may take longer than this.
 const maxUnattendedAge = 30 * time.Minute
 
 func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestNotice) {
@@ -938,7 +939,7 @@ func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestN
 		setSaved("")
 		return
 	}
-	if time.Since(current.Notice.CreatedAt) > maxUnattendedAge {
+	if current.Saved != SavedApprovalQueued && time.Since(current.Notice.CreatedAt) > maxUnattendedAge {
 		setSaved(SavedApprovalTooOld)
 		return
 	}

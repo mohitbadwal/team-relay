@@ -262,14 +262,19 @@ private struct Sidebar: View {
     @ObservedObject var model: AppModel
     private var working: [Activity] { model.activity.filter(\.working) }
     private var waiting: [Activity] { model.activity.filter { $0.finished == nil && !$0.working } }
+    private var needsYou: [Incoming] { model.incoming.filter { !$0.queued } }
+    private var queued: [Incoming] { model.incoming.filter { $0.queued } }
     private var earlier: [Activity] { model.activity.filter { $0.finished != nil } }
     var body: some View {
         // A row that moves to another section leaves the list for a moment. What
         // is open must stay open then, so only a real choice counts.
         List(selection: Binding(get: { model.place }, set: { if let place = $0 { model.place = place } })) {
-            if !model.incoming.isEmpty { Section("Needs you") { ForEach(model.incoming) { row(.request($0.id), $0.name, $0.isScreen ? "Wants to show you a screen" : $0.title, $0.name + ($0.about.isEmpty ? "" : ", " + $0.about)) } } }
+            if !needsYou.isEmpty { Section("Needs you") { ForEach(needsYou) { row(.request($0.id), $0.name, $0.isScreen ? "Wants to show you a screen" : $0.title, $0.name + ($0.about.isEmpty ? "" : ", " + $0.about)) } } }
             if !working.isEmpty { Section("Working now") { ForEach(working) { row(.request($0.id), $0.requester, $0.title, $0.sent ? "\($0.requester)’s agent, for you" : "Your agent, for \($0.requester)", spins: true) } } }
-            if !waiting.isEmpty { Section("Waiting") { ForEach(waiting) { row(.request($0.id), $0.requester, $0.title, "For \($0.requester) to \($0.forPerson ? "answer" : "allow it")") } } }
+            if !waiting.isEmpty || !queued.isEmpty { Section("Waiting") {
+                ForEach(queued) { row(.request($0.id), $0.name, $0.title, "From \($0.name), starts when your agent is free") }
+                ForEach(waiting) { row(.request($0.id), $0.requester, $0.title, "For \($0.requester) to \($0.forPerson ? "answer" : "allow it")") }
+            } }
             Section("People") {
                 if model.people.isEmpty { Text(model.peopleLoaded ? "Nobody else yet" : "Looking for your teammates…").foregroundStyle(.secondary) }
                 ForEach(model.people) { PersonRow(model: model, person: $0).tag(Place.person($0.id)) }
@@ -1155,7 +1160,7 @@ extension RelayApp {
             if new {
                 if busy { toldEarly.insert(item.id) }
                 tellPerson(item.id, item.isScreen ? "\(item.name) wants to show you a screen" : item.forPerson ? "\(item.name) sent you a message" : "\(item.name) is asking your agent",
-                    (item.isScreen ? "" : item.title + "\n") + (busy ? "You can answer when your agent finishes its current work." : item.isScreen ? "Join to see it" : ""), kind: busy ? "later" : kind)
+                    (item.isScreen ? "" : item.title + "\n") + (busy ? "You can answer when your agent finishes its current work." : item.isScreen ? "Join to see it" : ""), kind: kind, canAnswer: !busy)
             } else if !busy && toldEarly.remove(item.id) != nil { tellPerson(item.id, "You can answer \(item.name) now", item.title, kind: kind) }
         }
     }
@@ -1167,7 +1172,7 @@ extension RelayApp {
         guard wants("notifyAnswers") else { return }
         tellPerson(fresh[0].id, fresh.count == 1 ? fresh[0].headline : "\(fresh.count) of your requests finished", fresh.count == 1 ? fresh[0].title : "Open Team Relay to read them", kind: "answer")
     }
-    private func tellPerson(_ id: String, _ title: String, _ body: String, kind: String) {
+    private func tellPerson(_ id: String, _ title: String, _ body: String, kind: String, canAnswer: Bool = true) {
         guard Bundle.main.bundleIdentifier != nil, !inFront(id) else { return }
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
@@ -1177,7 +1182,7 @@ extension RelayApp {
                 return
             }
             let content = UNMutableNotificationContent()
-            content.title = title; content.body = body; content.categoryIdentifier = kind
+            content.title = title; content.body = body; content.categoryIdentifier = canAnswer ? kind : "" // No buttons that would be refused.
             // macOS plays the tone, so that Focus and the volume of alerts apply.
             content.sound = self.toneFile(kind) == nil ? .default : UNNotificationSound(named: UNNotificationSoundName("\(kind).caf"))
             center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
