@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -51,12 +52,12 @@ func run(arguments []string) int {
 		return 2
 	}
 	switch opts.command {
-	case "pending", "inspect", "allow-once", "approve", "reply", "approval-grants", "revoke-approval-grant", "deny", "stop", "activity-read", "activity-remove":
+	case "pending", "inspect", "allow-once", "approve", "reply", "approval-grants", "revoke-approval-grant", "deny", "stop", "activity-read", "activity-remove", "pause", "resume":
 		return runControlCommand(opts)
 	case "doctor", "run-once", "run":
 		return runReceiverCommand(opts)
 	default:
-		fmt.Fprintln(os.Stderr, "command must be run, doctor, run-once, pending, inspect, allow-once, approve, reply, approval-grants, revoke-approval-grant, deny, stop, activity-read, or activity-remove")
+		fmt.Fprintln(os.Stderr, "command must be run, doctor, run-once, pending, inspect, allow-once, approve, reply, approval-grants, revoke-approval-grant, deny, stop, activity-read, activity-remove, pause, or resume")
 		return 2
 	}
 }
@@ -394,6 +395,24 @@ func controlRequestTarget(opts options) (string, string, []byte, error) {
 			return "", "", nil, err
 		}
 		return http.MethodPost, "/v1/activity/" + strings.TrimPrefix(opts.command, "activity-"), body, nil
+	case "pause":
+		minutes := 0
+		if len(opts.commandArgs) > 1 {
+			return "", "", nil, errors.New("pause accepts only a number of minutes")
+		}
+		if len(opts.commandArgs) == 1 {
+			var err error
+			if minutes, err = strconv.Atoi(opts.commandArgs[0]); err != nil || minutes < 1 {
+				return "", "", nil, errors.New("pause accepts a number of minutes, or nothing to pause until you resume")
+			}
+		}
+		body, err := json.Marshal(map[string]int{"minutes": minutes})
+		return http.MethodPost, "/v1/pause", body, err
+	case "resume":
+		if len(opts.commandArgs) != 0 {
+			return "", "", nil, errors.New("resume does not accept arguments")
+		}
+		return http.MethodDelete, "/v1/pause", nil, nil
 	case "approval-grants":
 		if len(opts.commandArgs) != 0 {
 			return "", "", nil, errors.New("approval-grants does not accept arguments")

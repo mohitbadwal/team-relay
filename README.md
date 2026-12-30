@@ -121,6 +121,15 @@ minutes late; you are asked instead. In the window you can:
 - Open **Settings** (⌘,) for notifications, your agent and its access, saved
   approvals, your connection, its log and the setup checks.
 
+- Set a request aside with **Remind me**. It moves to **Later** and comes back with a
+  notification. The teammate is not told and still waits.
+
+To take no requests for a while, right-click the menu bar icon and choose **Pause
+requests**, for an hour or until you resume. Teammates see that you are paused and
+cannot send you requests or show you a screen. You can still ask them, and work in
+progress goes on. In a terminal, `team-relay-agent pause 60`, `pause` and `resume` do
+the same.
+
 Stopping the connection stops receiving work; it does not uninstall the outgoing
 MCP. Quitting the app leaves the connection running. Starting the native
 connection registers it for future user logins. The setup checkbox controls

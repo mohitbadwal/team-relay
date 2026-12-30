@@ -56,7 +56,7 @@ func newParallelReceiver(t *testing.T, mode relayruntime.PolicyMode, requests ..
 	}
 	r.service, err = NewService(ServiceConfig{
 		Client: r.relay, Controller: controller, Pending: r.pending, ApprovalAuthorityFingerprint: "authority-test",
-		DisplayName: "Recipient", DeviceName: "Laptop", HeartbeatInterval: time.Hour,
+		DisplayName: "Recipient", DeviceName: "Laptop", HeartbeatInterval: time.Hour, AcceptingRequests: true,
 	})
 	if err != nil {
 		t.Fatal(err)

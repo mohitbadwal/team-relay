@@ -1,0 +1,90 @@
+package receiver
+
+import (
+	"context"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/mohitbadwal/team-relay/internal/protocol"
+	relayruntime "github.com/mohitbadwal/team-relay/internal/runtime"
+)
+
+func (r *parallelReceiver) mustAdvertise(accepting bool) {
+	r.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		r.relay.mu.Lock()
+		last := r.relay.beats[len(r.relay.beats)-1].AcceptingRequests
+		r.relay.mu.Unlock()
+		if last == accepting {
+			return
+		}
+		if time.Now().After(deadline) {
+			r.Fatalf("the relay was not told that requests are accepted: %v", accepting)
+		}
+	}
+}
+
+func TestPauseTakesNoRequestsUntilItEnds(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("late", "conv_2", "alice"))
+	r.mustAdvertise(true)
+	r.arrive("first")
+	if _, err := r.service.Approve(context.Background(), "first", ApprovalLevelTeammateAlways); err != nil {
+		t.Fatal(err)
+	}
+	r.mustStart("first")
+
+	if _, err := r.service.Pause(time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	r.mustAdvertise(false)
+	if !r.service.hasActiveRequest("first") {
+		t.Fatal("a pause ended the work that was running")
+	}
+	r.end("first")
+	// Sent just before the relay heard of the pause.
+	r.relay.mu.Lock()
+	r.relay.inbox.Requests = []protocol.RequestNotice{executionNotice(r.relay.payloads["late"], protocol.StatusAwaitingApproval)}
+	r.relay.mu.Unlock()
+	r.arrive("late")
+	r.mustWait("late", "requests are paused")
+	if pause, err := ReadPause(r.service.stateDir()); err != nil || pause == nil || time.Until(*pause.Until) < 59*time.Minute {
+		t.Fatalf("pause = %+v, %v", pause, err)
+	}
+
+	if err := r.service.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	r.mustAdvertise(true)
+	r.mustStart("late")
+	r.end("late")
+}
+
+func TestPauseEndsByItselfAndStaysWhenItCannotBeRead(t *testing.T) {
+	r := newParallelReceiver(t, relayruntime.PolicyReadOnly)
+	if _, err := r.service.Pause(50 * time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if !r.service.paused() {
+		t.Fatal("not paused")
+	}
+	time.Sleep(60 * time.Millisecond)
+	if !r.service.currentHeartbeat().AcceptingRequests {
+		t.Fatal("still paused after its end")
+	}
+	if pause, err := r.service.Pause(0); err != nil || pause.Until != nil || !r.service.paused() {
+		t.Fatalf("pause without an end = %+v, %v", pause, err)
+	}
+	if err := os.WriteFile(pausePath(r.service.stateDir()), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r.service.currentHeartbeat().AcceptingRequests {
+		t.Fatal("a pause that cannot be read was dropped")
+	}
+	if err := r.service.Resume(); err != nil || r.service.paused() {
+		t.Fatalf("cannot resume: %v", err)
+	}
+	if _, err := r.service.Pause(maxPause + time.Minute); err == nil {
+		t.Fatal("a pause of more than a week was accepted")
+	}
+}

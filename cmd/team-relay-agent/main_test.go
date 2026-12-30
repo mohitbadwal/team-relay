@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	appconfig "github.com/mohitbadwal/team-relay/internal/config"
@@ -47,6 +48,16 @@ func TestControlRequestTargetsStandingApprovals(t *testing.T) {
 	method, endpoint, body, err = controlRequestTarget(options{command: "revoke-approval-grant", commandArgs: []string{"grant/1"}})
 	if err != nil || method != http.MethodDelete || endpoint != "/v1/approval-grants/grant%2F1" || len(body) != 0 {
 		t.Fatalf("revoke target = %s %s %s err=%v", method, endpoint, body, err)
+	}
+	for command, want := range map[string]string{"pause": `{"minutes":0}`, "pause 60": `{"minutes":60}`} {
+		words := strings.Fields(command)
+		method, endpoint, body, err = controlRequestTarget(options{command: words[0], commandArgs: words[1:]})
+		if err != nil || method != http.MethodPost || endpoint != "/v1/pause" || string(body) != want {
+			t.Fatalf("%s = %s %s %s err=%v", command, method, endpoint, body, err)
+		}
+	}
+	if _, _, _, err := controlRequestTarget(options{command: "pause", commandArgs: []string{"0"}}); err == nil {
+		t.Fatal("0 minutes became a pause without an end")
 	}
 	if _, _, _, err := controlRequestTarget(options{command: "approve", commandArgs: []string{"req", "invalid"}}); err == nil {
 		t.Fatal("invalid approval level was accepted")

@@ -82,14 +82,15 @@ type Service struct {
 	approvalAuthority   ApprovalAuthority
 	approvalFingerprint string
 
-	mutationMu  sync.Mutex
-	reconcileMu sync.Mutex
-	runMu       sync.RWMutex
-	runCtx      context.Context
-	running     bool
-	active      map[string]context.CancelFunc
-	sentChanged chan struct{}
-	activeWG    sync.WaitGroup
+	mutationMu   sync.Mutex
+	reconcileMu  sync.Mutex
+	runMu        sync.RWMutex
+	runCtx       context.Context
+	running      bool
+	active       map[string]context.CancelFunc
+	sentChanged  chan struct{}
+	pauseChanged chan struct{}
+	activeWG     sync.WaitGroup
 }
 
 const (
@@ -197,6 +198,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 		logger:              config.Logger,
 		active:              make(map[string]context.CancelFunc),
 		sentChanged:         make(chan struct{}, 1),
+		pauseChanged:        make(chan struct{}, 1),
 		approvalFingerprint: approvalFingerprint,
 	}, nil
 }
@@ -276,7 +278,7 @@ func (s *Service) Run(ctx context.Context) error {
 			ReturnedFiles:    s.artifacts != nil && s.controller.ConfiguredPolicy().AllowWrites,
 		},
 	}
-	card, err := s.client.Heartbeat(runCtx, s.heartbeat)
+	card, err := s.client.Heartbeat(runCtx, s.currentHeartbeat())
 	if err != nil {
 		return fmt.Errorf("publish initial heartbeat: %w", err)
 	}
@@ -906,6 +908,9 @@ func (s *Service) maybeAutoApprove(ctx context.Context, notice protocol.RequestN
 	}
 	s.approvalDecisionMu.Lock()
 	defer s.approvalDecisionMu.Unlock()
+	if s.paused() {
+		return // One that arrived before the pause. The next look after it goes on.
+	}
 	authority, err := s.currentApprovalAuthority()
 	if err != nil {
 		return
@@ -1863,6 +1868,13 @@ func newOpaqueID(prefix string) (string, error) {
 	return prefix + hex.EncodeToString(value), nil
 }
 
+// currentHeartbeat is also how a pause that is over ends.
+func (s *Service) currentHeartbeat() protocol.AgentHeartbeat {
+	heartbeat := s.heartbeat
+	heartbeat.AcceptingRequests = heartbeat.AcceptingRequests && !s.paused()
+	return heartbeat
+}
+
 func (s *Service) heartbeatLoop(ctx context.Context) {
 	ticker := time.NewTicker(s.interval)
 	defer ticker.Stop()
@@ -1870,8 +1882,11 @@ func (s *Service) heartbeatLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.pauseChanged:
+			ticker.Reset(time.Millisecond)
 		case <-ticker.C:
-			if card, err := s.client.Heartbeat(ctx, s.heartbeat); err != nil && ctx.Err() == nil {
+			ticker.Reset(s.interval)
+			if card, err := s.client.Heartbeat(ctx, s.currentHeartbeat()); err != nil && ctx.Err() == nil {
 				s.logger.Warn("publish heartbeat failed", "error", relayruntime.SafeSummary(err.Error()))
 			} else if err == nil {
 				if identityErr := s.activateApprovalAuthority(card); identityErr != nil {

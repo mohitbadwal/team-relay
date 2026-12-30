@@ -19,6 +19,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var running = false
     var busy = false
     var enrolled = false
+    var pause: Pause? // While this person takes no requests.
     var pending: [[String: Any]] = []
     var seen = Set<String>()
     var tone: NSSound? // Kept while it plays.
@@ -92,6 +93,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         NSApp.mainMenu = mainMenu
         buildMainWindow(); rebuildMenu()
         setUpNotifications()
+        model.reminders = UserDefaults.standard.dictionary(forKey: "reminders") as? [String: Date] ?? [:]
         start(atLogin: atLogin)
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in self.refresh() }
     }
@@ -130,7 +132,9 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     }
     func planLook() {
         timer?.invalidate()
-        let next = Timer(timeInterval: nextLook, repeats: false) { [weak self] _ in self?.refresh() }
+        // Also when a pause ends or a reminder is due.
+        let due = (Array(model.reminders.values) + [pause?.until].compactMap { $0 }).map { $0.timeIntervalSinceNow + 0.5 }.min() ?? .infinity
+        let next = Timer(timeInterval: max(0.5, min(nextLook, due)), repeats: false) { [weak self] _ in self?.refresh() }
         next.tolerance = next.timeInterval / 10
         RunLoop.main.add(next, forMode: .common); timer = next
     }
@@ -216,6 +220,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
             }
             let wasRunning = self.running; self.running = status["running"] as? Bool ?? false
             if wasRunning && !self.running { self.downSince = Date() }
+            self.pause = Pause(status["pause"]); if self.pause?.over == true { self.pause = nil }
             self.syncModel()
             if !self.running { self.busy = false; self.pending = []; self.rebuildMenu(); self.looked(); return }
             self.call(["pending"]) { result in
@@ -229,7 +234,10 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
                     }
                     let gone = Set(self.pending.compactMap { $0["request_id"] as? String }).subtracting(waiting.compactMap { $0["request_id"] as? String })
                     if !gone.isEmpty, Bundle.main.bundleIdentifier != nil { UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: Array(gone)) }
-                    self.pending = waiting; self.announceRequests()
+                    self.pending = waiting; self.syncModel()
+                    let kept = self.model.reminders.filter { id, _ in waiting.contains { $0["request_id"] as? String == id } }
+                    if kept != self.model.reminders { self.model.reminders = kept }
+                    self.announceRequests(); self.keepReminders()
                     if wasBusy && !self.busy && self.model.choosing == nil { self.opened() } // It could not be read until now.
                 case .failure: self.missed = true // What was waiting still is.
                 }
@@ -245,15 +253,23 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     func rebuildMenu() {
         syncModel()
         guard !menuTracking else { return }
-        let signature = "\(running)/\(busy)/\(needingYou)/\(enrolled)/\(screenHost != nil)/\(viewerWindow != nil ? watched?.name ?? "" : "")"
+        let signature = "\(running)/\(pause?.title ?? "")/\(busy)/\(needingYou)/\(enrolled)/\(screenHost != nil)/\(viewerWindow != nil ? watched?.name ?? "" : "")"
         guard signature != menuSignature else { return }
         menuSignature = signature
-        item.button?.title = (needingYou == 0 ? "" : " \(needingYou)") + (screenHost != nil ? " Sharing" : viewerWindow != nil ? " Watching" : busy ? " Working" : "")
+        item.button?.title = (needingYou == 0 ? "" : " \(needingYou)") + (screenHost != nil ? " Sharing" : viewerWindow != nil ? " Watching" : busy ? " Working" : running && pause != nil ? " Paused" : "")
         let menu = NSMenu()
         add(menu, "Open Team Relay", #selector(showMain))
         if let watched = watched, viewerWindow != nil { add(menu, "Show \(watched.name)’s screen", #selector(showWatched)) }
         if screenHost != nil { add(menu, "Stop sharing", #selector(stopSharing)) }
         menu.addItem(NSMenuItem.separator())
+        if running && pause != nil {
+            let state = NSMenuItem(title: pause?.title ?? "", action: nil, keyEquivalent: ""); menu.addItem(state)
+            add(menu, "Resume requests", busy ? nil : #selector(resume))
+        } else if running {
+            let choices = NSMenu(), entry = NSMenuItem(title: "Pause requests", action: nil, keyEquivalent: "")
+            add(choices, "For 1 hour", #selector(pauseHour)); add(choices, "Until I resume", #selector(pauseOpen))
+            entry.submenu = choices; menu.addItem(entry)
+        }
         if enrolled { add(menu, "Settings…", #selector(showSettings)); menu.items.last?.keyEquivalent = "," }
         add(menu, "Quit Team Relay", #selector(quit))
         menu.items.last?.keyEquivalent = "q"
@@ -268,6 +284,15 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         if let first = pending.first?["request_id"] as? String { model.place = .request(first) }
         showMain()
     }
+    @objc func pauseHour() { change(["pause", "60"]) }
+    @objc func pauseOpen() { change(["pause"]) }
+    @objc func resume() { change(["resume"]) }
+    private func change(_ action: [String]) {
+        call(action) { result in
+            if case .failure(let error) = result { self.showError(error.localizedDescription) }
+            self.refresh()
+        }
+    }
     @objc func showSettings() { model.place = .settings; showMain() }
     @objc func quit() { NSApp.terminate(nil) }
 
@@ -280,7 +305,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         DispatchQueue.main.async { self.rebuildMenu() }
     }
 
-    func add(_ menu: NSMenu, _ title: String, _ action: Selector) {
+    func add(_ menu: NSMenu, _ title: String, _ action: Selector?) {
         let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
         entry.target = self; menu.addItem(entry)
     }

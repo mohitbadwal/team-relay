@@ -35,6 +35,8 @@ type ApprovalController interface {
 	Stop(string) error
 	ReadActivityEntries([]string) error
 	RemoveActivityEntries([]string) error
+	Pause(time.Duration) (Pause, error)
+	Resume() error
 }
 
 type controlBusyReporter interface {
@@ -70,6 +72,8 @@ func NewControlServer(address, token string, controller ApprovalController) (*Co
 	mux.HandleFunc("POST /v1/requests/{request_id}/stop", control.authorize(control.stop))
 	mux.HandleFunc("POST /v1/activity/read", control.authorize(control.changeActivity(controller.ReadActivityEntries)))
 	mux.HandleFunc("POST /v1/activity/remove", control.authorize(control.changeActivity(controller.RemoveActivityEntries)))
+	mux.HandleFunc("POST /v1/pause", control.authorize(control.pause))
+	mux.HandleFunc("DELETE /v1/pause", control.authorize(control.resume))
 	mux.HandleFunc("GET /v1/approval-grants", control.authorize(control.listApprovalGrants))
 	mux.HandleFunc("DELETE /v1/approval-grants/{grant_id}", control.authorize(control.revokeApprovalGrant))
 	control.server = &http.Server{
@@ -122,8 +126,9 @@ func (s *ControlServer) authorize(next http.HandlerFunc) http.HandlerFunc {
 		// this preview. Refuse every sensitive control read/mutation while it is
 		// active so merely reading the bearer cannot immediately expose or alter
 		// another teammate request. Health remains available to supervisors, and
-		// stopping the active run only ever ends work.
-		if r.Pattern != "GET /health" && r.Pattern != "POST /v1/requests/{request_id}/stop" {
+		// stopping the active run or pausing only ever means less work. Resuming
+		// stays locked.
+		if r.Pattern != "GET /health" && r.Pattern != "POST /v1/requests/{request_id}/stop" && r.Pattern != "POST /v1/pause" {
 			if reporter, ok := s.controller.(controlBusyReporter); ok && reporter.ControlBusy() {
 				writeControlError(w, http.StatusLocked, "local approval control is unavailable while a teammate runtime is active")
 				return
@@ -289,6 +294,36 @@ func (s *ControlServer) stop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeControlJSON(w, http.StatusAccepted, map[string]string{"request_id": requestID, "status": "stopping"})
+}
+
+func (s *ControlServer) pause(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Minutes int `json:"minutes"` // Zero lasts until the person resumes.
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&input); err != nil || input.Minutes < 0 || input.Minutes > int(maxPause/time.Minute) {
+		writeControlError(w, http.StatusBadRequest, "minutes must be 0 (until you resume) through 10080")
+		return
+	}
+	if err := ensureControlJSONEnd(decoder); err != nil {
+		writeControlError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pause, err := s.controller.Pause(time.Duration(input.Minutes) * time.Minute)
+	if err != nil {
+		writeControlError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, pause)
+}
+
+func (s *ControlServer) resume(w http.ResponseWriter, _ *http.Request) {
+	if err := s.controller.Resume(); err != nil {
+		writeControlError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeControlJSON(w, http.StatusOK, map[string]string{"status": "resumed"})
 }
 
 func (s *ControlServer) changeActivity(change func([]string) error) http.HandlerFunc {
