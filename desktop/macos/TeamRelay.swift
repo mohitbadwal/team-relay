@@ -272,7 +272,7 @@ extension RelayApp {
         do { invite = try ScreenInvite() } catch { closeWindowPicker(); showError(error.localizedDescription); return }
         let name = agent["display_name"] as? String ?? "Teammate"
         let host = ScreenHost(invite: invite), overlay = PointerOverlay(name: name, color: Person.color(name), displayID: display, windowID: windowID)
-        let frame = SharingFrame(on: screen, isWindow: display == nil, windowID: windowID) { [weak self] in self?.stopSharing() }
+        let frame = SharingFrame(on: screen, isWindow: display == nil, windowID: windowID, microphone: { [weak self] in self?.toggleMicrophone() }) { [weak self] in self?.stopSharing() }
         var requestID: String?, joined = false, over = false
         let withdraw = { if let id = requestID, !joined { self.call(["cancel-request", id]) { _ in } } }
         host.onReady = { port in
@@ -298,6 +298,7 @@ extension RelayApp {
             frame.follow(place.map { CGRect(x: $0.minX, y: top - $0.maxY, width: $0.width, height: $0.height) })
         }
         host.onMoved = { if !over { outline($0?.onScreen) } }
+        host.onVoiceFailed = { reason in if !over { self.setMicrophone(false); self.tell("\(name) can’t hear you", reason) } }
         host.onEnd = { reason in
             over = true; overlay.close(); withdraw(); self.closeWindowPicker(); self.hostTunnel?.stop(); self.hostTunnel = nil
             frame.close(); self.sharingFrame = nil; self.model.sharing = nil; self.screenHost = nil; self.rebuildMenu()
@@ -305,6 +306,7 @@ extension RelayApp {
         }
         model.notice = nil; screenHost = host; sharingFrame = frame; model.sharing = Sharing(name: name, what: what); rebuildMenu()
         frame.show("Waiting for \(name) to join: \(what)")
+        if model.wantsMicrophone { setMicrophone(true) }
         if let id = windowID { // Shows a wrong choice before anyone sees it.
             var last: CGRect?
             let look = { let now = DesktopWindow.visibleFrame(of: id); if now != last { last = now; outline(now) } }
@@ -315,6 +317,26 @@ extension RelayApp {
         host.start()
         // The invitation expires at the relay after ten minutes too.
         DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak host] in if !joined { host?.stop() } }
+    }
+
+    // MARK: The microphone while sharing
+
+    @objc func toggleMicrophone() { setMicrophone(!(model.sharing?.microphone ?? false)) }
+    func setMicrophone(_ on: Bool) {
+        guard model.sharing != nil, let host = screenHost else { return }
+        if on { allowMicrophone { if $0, self.screenHost === host { self.showMicrophone(true) } } } else { showMicrophone(false) }
+    }
+    private func showMicrophone(_ on: Bool) {
+        model.sharing?.microphone = on; sharingFrame?.microphone = on; screenHost?.setMicrophone(on, removesNoise: UserDefaults.standard.bool(forKey: "removeNoise")); rebuildMenu()
+    }
+    // macOS asks once. Nothing listens until a teammate has joined.
+    func allowMicrophone(_ done: @escaping (Bool) -> Void) {
+        AVCaptureDevice.requestAccess(for: .audio) { allowed in
+            DispatchQueue.main.async {
+                if !allowed { self.tell("Allow Team Relay to use your microphone", "Turn it on in System Settings. Your screen is shared without sound until then.", link: microphoneSettings) }
+                done(allowed)
+            }
+        }
     }
 
     // Waits at the relay for a teammate on another network. Without it, sharing
@@ -389,6 +411,8 @@ extension RelayApp {
             window.center(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(view); controls.wake()
             self.rebuildMenu()
         }
+        controls.onMute = { [weak viewer] in viewer?.mute($0) }
+        viewer.onVoice = { controls.speaking = $0; controls.wake() }
         viewer.onSample = { [weak viewer, weak view] sample in
             guard let view = view else { return }
             if let format = CMSampleBufferGetFormatDescription(sample) {

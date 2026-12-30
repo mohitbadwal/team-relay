@@ -117,6 +117,7 @@ private struct GeneralSettings: View {
     @ObservedObject var model: AppModel
     @AppStorage("notifyAsks") private var asks = true
     @AppStorage("notifyAnswers") private var answers = true
+    @AppStorage("removeNoise") private var removeNoise = false
     @State private var login = SMAppService.mainApp.status == .enabled
     @State private var mayRecord = CGPreflightScreenCaptureAccess()
     var body: some View {
@@ -144,6 +145,7 @@ private struct GeneralSettings: View {
             LabeledContent { if !mayRecord { Link("Open System Settings", destination: recordingSettings) } else { Text("Allowed") } } label: {
                 Text("Screen Recording"); Text("Needed only to share your screen.")
             }
+            Toggle(isOn: $removeNoise) { Text("Remove background noise from my microphone"); Text("For noisy places. Uses more battery while you talk in a screen share.") }
         }
     }
 }
@@ -266,6 +268,7 @@ private struct ServerForm: View {
 }
 
 let notificationSettings = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(Bundle.main.bundleIdentifier ?? "")")!
+let microphoneSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!
 let recordingSettings = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!
 func agentName(_ runtime: String) -> String { ["claude-code": "Claude Code", "codex": "Codex"][runtime] ?? "Your agent" }
 func shortPath(_ path: String) -> String { (path as NSString).abbreviatingWithTildeInPath }
