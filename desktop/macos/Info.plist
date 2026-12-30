@@ -11,7 +11,7 @@
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>NSLocalNetworkUsageDescription</key><string>Team Relay connects directly to a teammate’s Mac when you share or join a screen.</string>
-  <key>NSMicrophoneUsageDescription</key><string>Your teammate hears you when you turn on your microphone while sharing your screen.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Your teammate hears you when you turn on your microphone in a screen share.</string>
   <key>NSBonjourServices</key><array><string>_teamrelay-scr._tcp</string></array>
   <key>NSHighResolutionCapable</key><true/>
 </dict></plist>

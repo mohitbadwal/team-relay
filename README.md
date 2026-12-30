@@ -462,14 +462,18 @@ it. Your pointer is in the picture; theirs is drawn on your screen with their
 name, and hides while another window covers that spot. They can point, not click
 or type.
 
-To talk while you share, tick **Share my microphone** before you click **Show**,
-or click **Mic off** in the blue bar at any time; the app remembers your choice.
-They hear you once they join, about a third of a second late, and can mute you.
-You do not hear them. In a noisy place, turn on **Remove background noise** in
-**Settings**; while you talk you can then also choose **Voice Isolation** under Mic
-Mode in the menu bar. It is off at first because it needs far more of the
-processor than everything else in a share. With the microphone off, nothing
-listens.
+You can talk to each other. Each of you ticks **Share my microphone** beside
+**Show** or **Join**; the app remembers it. Or click **Mic off** at any time, in the
+blue bar while you share and at the bottom of the picture while you watch. The
+other person hears you about a third of a second late and can mute you. With your
+microphone off, nothing listens.
+
+Headphones are best. When both microphones are on and the sound comes from a
+loudspeaker, macOS takes the other voice out of what your microphone hears, so
+that they do not hear themselves. That needs far more of the processor than
+everything else in a share, so it runs only then, or when you turn on **Remove
+background noise** in **Settings** for a noisy place. While it runs you can also
+choose **Voice Isolation** under Mic Mode in the menu bar.
 
 While watching, pinch or press **+** and **-** to zoom, scroll to move around and
 press **0** to see everything. **Follow** keeps their pointer in view. If you

@@ -272,12 +272,14 @@ either device ends the share. Limits: 32 shares per relay, two per sharing
 device, two hours, and 8 GiB each. Clients refuse this route unless the relay
 address is HTTPS or loopback. The device credential stays in the bundled helper.
 
-The microphone is on only while the sharing person has turned it on and a viewer
-has joined. Turning it off stops the capture itself. Voice goes one way, from the
-sharing Mac, in the same encrypted connection, and is never stored.
+Each Mac's microphone is on only while its own person has turned it on and the
+other one is connected and can play it. Neither side can turn on the other's.
+Turning it off stops the capture itself. Voices travel in the same encrypted
+connection and are never stored.
 
-The viewer can send only pointer positions, receipts, and a request for a full
-picture, which also says whether it can play a voice. Team Relay's own windows are left out of the picture; every other window
+The viewer can send only pointer positions, their voice, receipts, and a request
+for a full picture, which also says whether it can play a voice and asks whether
+the sharing Mac can. Team Relay's own windows are left out of the picture; every other window
 and notification on a shared display is visible. Sharing one window shows only
 that window.
 

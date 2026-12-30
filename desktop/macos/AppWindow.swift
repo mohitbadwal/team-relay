@@ -17,7 +17,7 @@ struct Person: Identifiable, Equatable {
     }
 }
 struct Sharing: Equatable { var name: String, what: String, joined = false, viaRelay = false, microphone = false }
-struct Watching: Equatable { var name: String, minimized: Bool, viaRelay: Bool }
+struct Watching: Equatable { var name: String, minimized: Bool, viaRelay: Bool, microphone = false }
 struct Incoming: Identifiable, Equatable {
     let id: String, name: String, title: String, preview: String, isScreen: Bool, forPerson: Bool, readsOnly: Bool, about: String, project: String, sent: Date?, saved: String
     private let details: [[String]]
@@ -319,7 +319,7 @@ private struct Sidebar: View {
                 line(sharing.joined ? "\(sharing.name) can see" : "Waiting for \(sharing.name)", sharing.what + (sharing.microphone ? ", with your voice" : "") + (sharing.viaRelay ? ", via relay" : "")) { Button(sharing.joined ? "Stop" : "Cancel") { model.app.stopSharing() } }
             }
             if let watching = model.watching {
-                line("\(watching.name)’s screen", (watching.minimized ? "Minimized, still live" : "Open") + (watching.viaRelay ? ", via relay" : "")) { Button("Show") { model.app.showWatched() } }
+                line("\(watching.name)’s screen", (watching.minimized ? "Minimized, still live" : "Open") + (watching.microphone ? ", with your voice" : "") + (watching.viaRelay ? ", via relay" : "")) { Button("Show") { model.app.showWatched() } }
             }
             if model.notificationsOff {
                 line("Notifications are off", "macOS blocks them") { Link("Fix…", destination: notificationSettings) }
@@ -617,6 +617,8 @@ private struct InvitePane: View {
             HStack {
                 if joining { Button("Cancel") { model.app.cancelJoin() } } else { Button("Decline") { model.app.decline(item.id) }.disabled(model.busy) }
                 Spacer()
+                Toggle("Share my microphone", isOn: $model.wantsMicrophone).toggleStyle(.checkbox).padding(.trailing, 8).disabled(joining)
+                    .help("\(item.name) hears you once you join. You can turn it off at any time.")
                 Button("Join") { model.app.open(item.id) }.buttonStyle(.borderedProminent).disabled(model.busy || model.connecting != nil)
             }
         }
@@ -777,6 +779,9 @@ final class WatchModel: ObservableObject {
     @Published var percent = 100
     @Published var follow = false
     @Published var canFollow = false // Older versions do not send their pointer.
+    @Published var canTalk = false // Older versions cannot play a voice while sharing.
+    @Published var microphone = false
+    var onMicrophone: (Bool) -> Void = { _ in }
     @Published var speaking = false // Their microphone is on.
     @Published var muted = false { didSet { onMute(muted) } }
     var onMute: (Bool) -> Void = { _ in }
@@ -813,6 +818,14 @@ struct WatchControls: View {
             Button { model.view?.zoomToFit(nil) } label: { Text(model.percent == 100 ? "Fit" : "\(model.percent)%").monospacedDigit().frame(width: 52, height: 28).contentShape(Rectangle()) }
                 .help("Show the whole screen").accessibilityLabel("Zoom \(model.percent) percent. Show the whole screen")
             tool("plus", "Zoom in") { model.view?.zoomIn(nil) }.disabled(model.percent >= Int(PictureZoom.range.upperBound * 100))
+            if model.canTalk || model.microphone {
+                Divider().frame(height: 18).padding(.horizontal, 4)
+                Button { model.onMicrophone(!model.microphone) } label: {
+                    Label(model.microphone ? "Mic on" : "Mic off", systemImage: model.microphone ? "mic.fill" : "mic.slash.fill").padding(.horizontal, 10).frame(height: 28)
+                        .background(model.microphone ? Color.white : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .foregroundStyle(model.microphone ? Color.black : .white).contentShape(Rectangle())
+                }.help(model.microphone ? "Turn your microphone off" : "Turn your microphone on").accessibilityLabel(model.microphone ? "Turn your microphone off" : "Turn your microphone on")
+            }
             if model.speaking {
                 Divider().frame(height: 18).padding(.horizontal, 4)
                 tool(model.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", model.muted ? "Hear \(model.name)" : "Mute \(model.name)") { model.muted.toggle() }
@@ -843,8 +856,9 @@ struct WatchControls: View {
 // as long as they can see it.
 final class SharingFrame {
     private let outline: NSPanel, bar: NSPanel, host: NSHostingView<Bar>
-    private let stop: () -> Void, toggle: () -> Void
-    private var text = ""
+    private let stop: () -> Void, toggle: () -> Void, mute: (Bool) -> Void
+    private var text = "", muted = false
+    var talker: String? { didSet { if talker != oldValue { show(text) } } } // Who can be heard here now.
     var microphone = false { didSet { if microphone != oldValue { show(text) } } }
     private let screen: NSScreen, isWindow: Bool
     private let displayID: CGDirectDisplayID, windowID: CGWindowID?
@@ -852,7 +866,7 @@ final class SharingFrame {
     static let blue = NSColor(srgbRed: 0.05, green: 0.38, blue: 0.80, alpha: 1)
 
     struct Bar: View {
-        let text: String, microphone: Bool, toggle: () -> Void, stop: () -> Void
+        let text: String, microphone: Bool, talker: String?, muted: Bool, toggle: () -> Void, mute: () -> Void, stop: () -> Void
         var body: some View {
             HStack(spacing: 10) {
                 Text(text).fontWeight(.medium).foregroundStyle(.white).lineLimit(1).frame(maxWidth: 420)
@@ -860,6 +874,12 @@ final class SharingFrame {
                     Label(microphone ? "Mic on" : "Mic off", systemImage: microphone ? "mic.fill" : "mic.slash.fill").fontWeight(.semibold).foregroundStyle(microphone ? Color(nsColor: SharingFrame.blue) : .white)
                         .padding(.horizontal, 10).padding(.vertical, 4).background(microphone ? Color.white : .white.opacity(0.18), in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
                 }.buttonStyle(.plain).help(microphone ? "Turn your microphone off" : "Turn your microphone on").accessibilityLabel(microphone ? "Turn your microphone off" : "Turn your microphone on")
+                if let talker = talker {
+                    Button(action: mute) {
+                        Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill").fontWeight(.semibold).foregroundStyle(.white).frame(width: 34, height: 24)
+                            .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(muted ? "Hear \(talker)" : "Mute \(talker)").accessibilityLabel(muted ? "Hear \(talker)" : "Mute \(talker)")
+                }
                 Button(action: stop) { Text("Stop").fontWeight(.semibold).foregroundStyle(Color(red: 0.75, green: 0.16, blue: 0.14)).padding(.horizontal, 12).padding(.vertical, 4).background(.white, in: RoundedRectangle(cornerRadius: 7)).contentShape(Rectangle()) }
                     .buttonStyle(.plain).accessibilityLabel("Stop sharing")
             }
@@ -875,8 +895,8 @@ final class SharingFrame {
         }
     }
 
-    init(on screen: NSScreen, isWindow: Bool, windowID: CGWindowID?, microphone toggle: @escaping () -> Void, stop: @escaping () -> Void) {
-        self.screen = screen; self.isWindow = isWindow; self.stop = stop; self.toggle = toggle; self.windowID = windowID; displayID = screen.displayID
+    init(on screen: NSScreen, isWindow: Bool, windowID: CGWindowID?, microphone toggle: @escaping () -> Void, mute: @escaping (Bool) -> Void, stop: @escaping () -> Void) {
+        self.mute = mute; self.screen = screen; self.isWindow = isWindow; self.stop = stop; self.toggle = toggle; self.windowID = windowID; displayID = screen.displayID
         func panel() -> NSPanel {
             let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.isReleasedWhenClosed = false; panel.isOpaque = false; panel.backgroundColor = .clear; panel.hidesOnDeactivate = false
@@ -887,7 +907,7 @@ final class SharingFrame {
         outline = panel(); outline.ignoresMouseEvents = true; outline.hasShadow = false
         let view = Outline(); view.radius = isWindow ? 14 : 0; outline.contentView = view
         bar = panel(); bar.title = "Team Relay screen share"; bar.isMovableByWindowBackground = true
-        host = NSHostingView(rootView: Bar(text: "", microphone: false, toggle: toggle, stop: stop)); bar.contentView = host
+        host = NSHostingView(rootView: Bar(text: "", microphone: false, talker: nil, muted: false, toggle: toggle, mute: {}, stop: stop)); bar.contentView = host
         func watch(_ center: NotificationCenter, _ name: Notification.Name, _ act: @escaping (SharingFrame) -> Void) {
             observers.append((center, center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in if let self = self { act(self) } }))
         }
@@ -905,7 +925,10 @@ final class SharingFrame {
 
     func show(_ text: String) {
         self.text = text
-        host.rootView = Bar(text: text, microphone: microphone, toggle: toggle, stop: stop)
+        host.rootView = Bar(text: text, microphone: microphone, talker: talker, muted: muted, toggle: toggle, mute: { [weak self] in
+            guard let self = self else { return }
+            self.muted.toggle(); self.mute(self.muted); self.show(self.text)
+        }, stop: stop)
         bar.setContentSize(host.fittingSize)
         if !isWindow { outline.setFrame(screen.frame, display: true); outline.orderFrontRegardless() }
         if !bar.isVisible { rest() }
@@ -1052,7 +1075,7 @@ extension RelayApp {
         model.set(\.enrolled, enrolled); model.set(\.running, running); model.set(\.busy, busy)
         model.set(\.incoming, pending.map(Incoming.init))
         if model.place == nil, let first = model.incoming.first.map({ Place.request($0.id) }) ?? model.people.first.map({ Place.person($0.id) }) { model.place = first }
-        if let window = viewerWindow, let watched = watched { model.set(\.watching, Watching(name: watched.name, minimized: window.isMiniaturized, viaRelay: watched.viaRelay)) } else { model.set(\.watching, nil) }
+        if let window = viewerWindow, let watched = watched { model.set(\.watching, Watching(name: watched.name, minimized: window.isMiniaturized, viaRelay: watched.viaRelay, microphone: watched.microphone)) } else { model.set(\.watching, nil) }
         NSApp.dockTile.badgeLabel = needingYou == 0 ? nil : "\(needingYou)"
     }
 
