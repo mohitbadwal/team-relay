@@ -1548,6 +1548,19 @@ func TestStandingApprovalOfReadOnlyRequestNeverCoversOneThatMayWrite(t *testing.
 }
 
 func TestApprovedAttachmentWorkspaceAndReturnedFileFlow(t *testing.T) {
+	testReturnedFileFlow(t, []byte("# Findings\n"), func(result protocol.ResultPayload) bool {
+		return result.Answer == "Done" && len(result.ResultFiles) == 1 && result.ResultFiles[0].Name == "findings.md"
+	})
+}
+
+func TestReturnedFileThatCannotBeSentKeepsTheAnswer(t *testing.T) {
+	testReturnedFileFlow(t, make([]byte, protocol.MaxAttachmentBytes+1), func(result protocol.ResultPayload) bool {
+		return strings.HasPrefix(result.Answer, "Done\n\n") && strings.Contains(result.Answer, `"findings.md" exceeds`) && len(result.ResultFiles) == 0
+	})
+}
+
+func testReturnedFileFlow(t *testing.T, returned []byte, expected func(protocol.ResultPayload) bool) {
+	t.Helper()
 	policy, _ := relayruntime.DefaultPolicy(relayruntime.PolicyGuardedWrite)
 	input := []byte("review me")
 	digest := sha256.Sum256(input)
@@ -1583,7 +1596,7 @@ func TestApprovedAttachmentWorkspaceAndReturnedFileFlow(t *testing.T) {
 			t.Errorf("runtime attachment = %q, %v", payload, err)
 			return
 		}
-		if err := os.WriteFile(filepath.Join(request.ReturnDirectory, "findings.md"), []byte("# Findings\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(request.ReturnDirectory, "findings.md"), returned, 0o600); err != nil {
 			t.Errorf("write returned file: %v", err)
 		}
 	}
@@ -1632,7 +1645,7 @@ func TestApprovedAttachmentWorkspaceAndReturnedFileFlow(t *testing.T) {
 	}
 	select {
 	case result := <-relay.submitted:
-		if result.State != protocol.StatusCompleted || result.Answer != "Done" || len(result.ResultFiles) != 1 || result.ResultFiles[0].Name != "findings.md" {
+		if result.State != protocol.StatusCompleted || !expected(result) {
 			t.Fatalf("unexpected result: %#v", result)
 		}
 		relay.mu.Lock()
