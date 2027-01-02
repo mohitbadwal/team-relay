@@ -41,6 +41,7 @@ func (f *fakeApprovalController) Pause(context.Context, time.Duration) (Pause, e
 	return Pause{}, f.pauseErr
 }
 func (f *fakeApprovalController) Resume() error            { f.paused = false; return nil }
+func (f *fakeApprovalController) Phones() *Phones          { return nil }
 func (f *fakeApprovalController) ControlBusy() bool        { return f.busy }
 func (f *fakeApprovalController) Pending() []PendingRecord { return f.requests }
 func (f *fakeApprovalController) InspectProposal(_ context.Context, requestID string) (*protocol.ProposalPayload, error) {

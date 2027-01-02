@@ -140,15 +140,32 @@ func (h *Handler) screen(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	attach := func(conn net.Conn) { h.screens.attach(share, side, conn) }
+	if pipe(socket, share, side, attach, pipeLimits{bytes: h.screens.maxBytes, duration: maxScreenDuration, alone: request.ExpiresAt.Sub(h.store.now()), buffer: 64 << 10, ping: screenPingInterval}) {
+		h.logger.Warn("screen share reached its data limit", "request_id", request.RequestID)
+	}
+}
+
+type pipeLimits struct {
+	bytes    int64
+	duration time.Duration
+	alone    time.Duration // How long one side waits for the other.
+	buffer   int
+	ping     time.Duration
+}
+
+// pipe copies what this side sends to the other side until either ends. It
+// reports whether the data limit ended it.
+func pipe(socket *websocket.Conn, share *screenShare, side int, attach func(net.Conn), limits pipeLimits) bool {
 	defer socket.CloseNow()
-	ctx, cancel := context.WithTimeout(context.Background(), maxScreenDuration)
+	ctx, cancel := context.WithTimeout(context.Background(), limits.duration)
 	defer cancel()
 	conn := websocket.NetConn(ctx, socket, websocket.MessageBinary)
 	go func() { // Reads and writes on conn stop as soon as either side ends.
 		defer cancel()
-		expiry := time.NewTimer(request.ExpiresAt.Sub(h.store.now()))
+		expiry := time.NewTimer(limits.alone)
 		defer expiry.Stop()
-		ping := time.NewTicker(screenPingInterval)
+		ping := time.NewTicker(limits.ping)
 		defer ping.Stop()
 		for {
 			select {
@@ -172,29 +189,28 @@ func (h *Handler) screen(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
-	h.screens.attach(share, side, conn)
+	attach(conn)
 
-	buffer := make([]byte, 64<<10)
+	buffer := make([]byte, limits.buffer)
 	for {
 		count, readErr := conn.Read(buffer)
 		if count > 0 {
 			select {
 			case <-share.paired:
 			case <-share.done:
-				return
+				return false
 			case <-ctx.Done():
-				return
+				return false
 			}
-			if share.bytes.Add(int64(count)) > h.screens.maxBytes {
-				h.logger.Warn("screen share reached its data limit", "request_id", request.RequestID)
-				return
+			if share.bytes.Add(int64(count)) > limits.bytes {
+				return true
 			}
 			if _, err := share.sides[1-side].Write(buffer[:count]); err != nil {
-				return
+				return false
 			}
 		}
 		if readErr != nil {
-			return
+			return false
 		}
 	}
 }

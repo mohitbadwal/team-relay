@@ -197,6 +197,25 @@ func ControlTarget(command string, args []string, answer string) (method, path s
 			return "", "", nil, errors.New("resume does not accept arguments")
 		}
 		return http.MethodDelete, "/v1/pause", nil, nil
+	case "phones", "phone-pair", "phone-cancel":
+		if len(args) != 0 {
+			return "", "", nil, fmt.Errorf("%s does not accept arguments", command)
+		}
+		switch command {
+		case "phone-pair":
+			return http.MethodPost, "/v1/phones/pairing", nil, nil
+		case "phone-cancel":
+			return http.MethodDelete, "/v1/phones/pairing", nil, nil
+		}
+		return http.MethodGet, "/v1/phones", nil, nil
+	case "phone-confirm", "phone-remove":
+		if len(args) != 1 || strings.TrimSpace(args[0]) == "" {
+			return "", "", nil, fmt.Errorf("%s requires exactly one value: the CODE on the phone, or a PHONE_ID", command)
+		}
+		if command == "phone-confirm" {
+			return http.MethodPost, "/v1/phones/pairing/" + url.PathEscape(strings.ReplaceAll(args[0], " ", "")), nil, nil
+		}
+		return http.MethodDelete, "/v1/phones/" + url.PathEscape(strings.TrimSpace(args[0])), nil, nil
 	case "approval-grants":
 		if len(args) != 0 {
 			return "", "", nil, errors.New("approval-grants does not accept arguments")
