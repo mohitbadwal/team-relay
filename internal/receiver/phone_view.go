@@ -37,7 +37,8 @@ type phoneActivity struct {
 }
 
 func (s *Service) phoneState() (phoneState, error) {
-	state := phoneState{Mac: s.heartbeat.DeviceName, Agent: s.heartbeat.Runtime.DisplayName, Folder: s.workDir, Policy: string(s.heartbeat.PermissionMode), Busy: s.hasActiveExecution(), Requests: []phoneRequest{}, Activity: []phoneActivity{}}
+	heartbeat := s.currentHeartbeat()
+	state := phoneState{Mac: heartbeat.DeviceName, Agent: heartbeat.Runtime.DisplayName, Folder: s.workDir, Policy: string(heartbeat.PermissionMode), Busy: s.hasActiveExecution(), Requests: []phoneRequest{}, Activity: []phoneActivity{}}
 	var err error
 	if state.Pause, err = ReadPause(s.stateDir()); err != nil {
 		return state, err

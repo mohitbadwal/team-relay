@@ -311,6 +311,18 @@ func TestPhonePairsReadsAndIsRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	phone.next()
+	again := *phone // Back from another network, before anyone noticed that the first one ended.
+	if err := again.connect(secret); err != nil {
+		t.Fatal(err)
+	}
+	again.next()
+	for {
+		var got map[string]json.RawMessage
+		if err := phone.lines.Decode(&got); err != nil {
+			break
+		}
+	}
+	phone = &again
 
 	// Who knows its secret, as the relay does, still is not this phone.
 	other, _ := newTestPhone(t, relay, PhonePairing{URL: "teamrelay://pair?" + url.Values{"relay": {relay.BaseURL()}, "mac": {phone.mac}}.Encode()})

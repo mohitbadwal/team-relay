@@ -27,6 +27,7 @@ const (
 	maxPhoneLinks         = 4096
 	maxPhoneBytes         = int64(1 << 30)
 	maxPhoneDuration      = 24 * time.Hour
+	phonePingInterval     = 2 * time.Minute  // Each one wakes the phone's radio. Its Mac ends an old connection when it comes back.
 	maxPhoneSilence       = 10 * time.Second // Until its first byte.
 )
 
@@ -160,6 +161,10 @@ func (h *Handler) phonePipe(w http.ResponseWriter, r *http.Request, link *phoneL
 	if err != nil {
 		return
 	}
+	ping := screenPingInterval
+	if side == 0 {
+		ping = phonePingInterval
+	}
 	pipe(socket, link.screenShare, side, func(conn net.Conn) { h.phones.attach(link, side, conn) },
-		pipeLimits{bytes: maxPhoneBytes, duration: maxPhoneDuration, alone: math.MaxInt64, buffer: 16 << 10})
+		pipeLimits{bytes: maxPhoneBytes, duration: maxPhoneDuration, alone: math.MaxInt64, buffer: 16 << 10, ping: ping})
 }

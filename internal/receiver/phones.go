@@ -113,13 +113,13 @@ type Phones struct {
 	file     phoneFile
 	identity *tls.Certificate
 	offers   map[string]context.CancelFunc // By phone.
-	sessions map[string]int
+	sessions map[string]net.Conn
 	pairing  *phonePairing
 	wg       sync.WaitGroup
 }
 
 func newPhones(stateDir string, dialer phoneDialer, handle func(context.Context, *phoneSession), logger *slog.Logger) (*Phones, error) {
-	phones := &Phones{path: filepath.Join(stateDir, "phones.json"), dialer: dialer, handle: handle, logger: logger, offers: map[string]context.CancelFunc{}, sessions: map[string]int{}}
+	phones := &Phones{path: filepath.Join(stateDir, "phones.json"), dialer: dialer, handle: handle, logger: logger, offers: map[string]context.CancelFunc{}, sessions: map[string]net.Conn{}}
 	data, err := privatefs.ReadFile(phones.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return phones, nil
@@ -200,7 +200,7 @@ func (p *Phones) List() ([]PhoneStatus, *PhonePairing) {
 	defer p.mu.Unlock()
 	list := make([]PhoneStatus, 0, len(p.file.Phones))
 	for _, phone := range p.file.Phones {
-		list = append(list, PhoneStatus{ID: phone.ID, Name: phone.Name, AddedAt: phone.AddedAt, Connected: p.sessions[phone.ID] > 0})
+		list = append(list, PhoneStatus{ID: phone.ID, Name: phone.Name, AddedAt: phone.AddedAt, Connected: p.sessions[phone.ID] != nil})
 	}
 	if p.pairing == nil {
 		return list, nil
@@ -327,17 +327,28 @@ func (p *Phones) offer(phone Phone) {
 		defer p.wg.Done()
 		defer cancel()
 		p.listen(ctx, phone.Link, phone.Certificate, func(error) {}, func(ctx context.Context, conn *tls.Conn, _ string) {
-			p.count(phone.ID, 1)
-			defer p.count(phone.ID, -1)
+			defer p.enter(phone.ID, conn)()
 			p.handle(ctx, newPhoneSession(phone, conn))
 		})
 	}()
 }
 
-func (p *Phones) count(id string, change int) {
+// enter ends the phone's earlier connection, which it lost without the relay noticing.
+func (p *Phones) enter(id string, conn net.Conn) (leave func()) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.sessions[id] += change
+	earlier := p.sessions[id]
+	p.sessions[id] = conn
+	p.mu.Unlock()
+	if earlier != nil {
+		go earlier.Close() // It may take a moment to say so.
+	}
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.sessions[id] == conn {
+			delete(p.sessions, id)
+		}
+	}
 }
 
 // listen keeps one connection waiting at the relay, and another as soon as a phone

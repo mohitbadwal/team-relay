@@ -141,7 +141,7 @@ func (h *Handler) screen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	attach := func(conn net.Conn) { h.screens.attach(share, side, conn) }
-	if pipe(socket, share, side, attach, pipeLimits{bytes: h.screens.maxBytes, duration: maxScreenDuration, alone: request.ExpiresAt.Sub(h.store.now()), buffer: 64 << 10}) {
+	if pipe(socket, share, side, attach, pipeLimits{bytes: h.screens.maxBytes, duration: maxScreenDuration, alone: request.ExpiresAt.Sub(h.store.now()), buffer: 64 << 10, ping: screenPingInterval}) {
 		h.logger.Warn("screen share reached its data limit", "request_id", request.RequestID)
 	}
 }
@@ -151,6 +151,7 @@ type pipeLimits struct {
 	duration time.Duration
 	alone    time.Duration // How long one side waits for the other.
 	buffer   int
+	ping     time.Duration
 }
 
 // pipe copies what this side sends to the other side until either ends. It
@@ -164,7 +165,7 @@ func pipe(socket *websocket.Conn, share *screenShare, side int, attach func(net.
 		defer cancel()
 		expiry := time.NewTimer(limits.alone)
 		defer expiry.Stop()
-		ping := time.NewTicker(screenPingInterval)
+		ping := time.NewTicker(limits.ping)
 		defer ping.Stop()
 		for {
 			select {
