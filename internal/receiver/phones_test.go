@@ -223,6 +223,9 @@ func pairPhone(t *testing.T, relay *phoneRelay, phones *Phones) (*testPhone, str
 	if err := json.Unmarshal(phone.next()["secret"], &kept); err != nil || kept == secret || kept == "" {
 		t.Fatalf("the phone got %q, %v", kept, err)
 	}
+	if _, err := io.WriteString(phone.conn, `{"id":2,"do":"paired"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
 	_ = phone.conn.Close()
 	return phone, kept
 }
@@ -359,4 +362,30 @@ func TestPhoneRefusesAnotherMac(t *testing.T) {
 	if _, shown := phones.List(); shown != nil {
 		t.Fatal("the code stayed")
 	}
+}
+
+func TestPhoneThatNeverGotItsSecretIsNotListed(t *testing.T) {
+	relay := &phoneRelay{t: t, waiting: map[string]net.Conn{}}
+	phones, err := newPhones(filepath.Join(t.TempDir(), "state"), relay, nil, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { phones.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	var pairing PhonePairing
+	waitUntil(t, "the receiver runs", func() bool { pairing, err = phones.Pair(); return err == nil })
+	phone, secret := newTestPhone(t, relay, pairing)
+	if err := phone.connect(secret); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.WriteString(phone.conn, `{"id":1,"do":"pair","name":"Pixel"}`+"\n")
+	waitUntil(t, "the Mac shows the phone", func() bool { _, pairing := phones.List(); return pairing != nil && pairing.Code != "" })
+	_, shown := phones.List()
+	if _, err := phones.Confirm(shown.Code); err != nil {
+		t.Fatal(err)
+	}
+	_ = phone.conn.Close() // Before it said that it kept the secret.
+	waitUntil(t, "the phone is gone", func() bool { list, _ := phones.List(); return len(list) == 0 })
 }

@@ -42,11 +42,12 @@ import (
 
 const (
 	maxPhones          = 5
-	maxPhoneSessions   = 3 // Of one phone, which may come back before its old connection ends.
+	maxPhoneConns      = 4 // For one phone, which may come back before its old connection ends. One waits.
 	maxPhoneLine       = 64 << 10
 	phonePairingTime   = 5 * time.Minute
 	phoneHandshakeTime = 15 * time.Second
 	phoneWriteTime     = 30 * time.Second
+	phoneAskTime       = 10 * time.Second
 	phoneRetryMax      = time.Minute
 	phoneStateInterval = time.Second
 )
@@ -86,9 +87,12 @@ type phonePairing struct {
 	PhonePairing
 	link        string
 	certificate string
-	answer      chan string // The phone's own secret, or nothing when it was refused.
+	answer      chan phoneSecret
 	cancel      context.CancelFunc
 }
+
+// phoneSecret is what a phone gets when it is added.
+type phoneSecret struct{ id, secret string }
 
 type phoneFile struct {
 	Key         []byte  `json:"key"`
@@ -226,12 +230,12 @@ func (p *Phones) Pair() (PhonePairing, error) {
 	mac := sha256.Sum256(p.file.Certificate)
 	values := url.Values{"relay": {p.dialer.BaseURL()}, "secret": {secret}, "mac": {base64.RawURLEncoding.EncodeToString(mac[:])}}
 	ctx, cancel := context.WithTimeout(p.ctx, phonePairingTime)
-	pairing := &phonePairing{PhonePairing: PhonePairing{URL: "teamrelay://pair?" + values.Encode(), ExpiresAt: time.Now().UTC().Add(phonePairingTime)}, link: link, answer: make(chan string, 1), cancel: cancel}
+	pairing := &phonePairing{PhonePairing: PhonePairing{URL: "teamrelay://pair?" + values.Encode(), ExpiresAt: time.Now().UTC().Add(phonePairingTime)}, link: link, answer: make(chan phoneSecret, 1), cancel: cancel}
 	p.pairing = pairing
 	p.wg.Add(1)
 	go func() {
 		defer p.wg.Done()
-		p.listen(ctx, link, func(problem error) { p.pairingProblem(pairing, problem) }, func(ctx context.Context, conn *tls.Conn, certificate string) {
+		p.listen(ctx, link, "", func(problem error) { p.pairingProblem(pairing, problem) }, func(ctx context.Context, conn *tls.Conn, certificate string) {
 			p.pair(ctx, pairing, conn, certificate)
 		})
 		p.mu.Lock()
@@ -286,7 +290,7 @@ func (p *Phones) Confirm(code string) (PhoneStatus, error) {
 		return PhoneStatus{}, err
 	}
 	p.offer(phone)
-	pairing.answer <- secret
+	pairing.answer <- phoneSecret{phone.ID, secret}
 	p.pairing = nil // Its connection ends by itself once the phone has the secret.
 	p.logger.Info("phone added", "phone_id", phone.ID)
 	return PhoneStatus{ID: phone.ID, Name: phone.Name, AddedAt: phone.AddedAt}, nil
@@ -322,35 +326,31 @@ func (p *Phones) offer(phone Phone) {
 	go func() {
 		defer p.wg.Done()
 		defer cancel()
-		p.listen(ctx, phone.Link, func(error) {}, func(ctx context.Context, conn *tls.Conn, certificate string) {
-			if certificate != phone.Certificate {
-				p.logger.Warn("a connection with another phone's key was refused", "phone_id", phone.ID)
-				return
-			}
-			if !p.count(phone.ID, 1) {
-				return
-			}
+		p.listen(ctx, phone.Link, phone.Certificate, func(error) {}, func(ctx context.Context, conn *tls.Conn, _ string) {
+			p.count(phone.ID, 1)
 			defer p.count(phone.ID, -1)
 			p.handle(ctx, newPhoneSession(phone, conn))
 		})
 	}()
 }
 
-func (p *Phones) count(id string, change int) bool {
+func (p *Phones) count(id string, change int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if change > 0 && p.sessions[id] >= maxPhoneSessions {
-		return false
-	}
 	p.sessions[id] += change
-	return true
 }
 
 // listen keeps one connection waiting at the relay, and another as soon as a phone
-// takes it.
-func (p *Phones) listen(ctx context.Context, link string, report func(error), serve func(context.Context, *tls.Conn, string)) {
+// takes it. Only the phone with this certificate is served, or any for a pairing.
+func (p *Phones) listen(ctx context.Context, link, certificate string, report func(error), serve func(context.Context, *tls.Conn, string)) {
 	retry := time.Second
+	slots := make(chan struct{}, maxPhoneConns)
 	for ctx.Err() == nil {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
 		conn, err := p.dialer.PhoneLink(ctx, link)
 		report(err)
 		if err == nil {
@@ -362,9 +362,10 @@ func (p *Phones) listen(ctx context.Context, link string, report func(error), se
 				p.wg.Add(1)
 				go func() {
 					defer p.wg.Done()
+					defer func() { <-slots }()
 					defer conn.Close()
 					defer stop()
-					p.secure(ctx, peekedConn{conn, reader}, serve)
+					p.secure(ctx, peekedConn{conn, reader}, certificate, serve)
 				}()
 				continue
 			}
@@ -374,15 +375,20 @@ func (p *Phones) listen(ctx context.Context, link string, report func(error), se
 				retry = time.Second
 			}
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(retry):
-		}
+		<-slots
+		waitFor(ctx, retry)
 		retry = min(2*retry, phoneRetryMax)
 	}
 }
 
-func (p *Phones) secure(ctx context.Context, conn net.Conn, serve func(context.Context, *tls.Conn, string)) {
+func waitFor(ctx context.Context, duration time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(duration):
+	}
+}
+
+func (p *Phones) secure(ctx context.Context, conn net.Conn, certificate string, serve func(context.Context, *tls.Conn, string)) {
 	p.mu.Lock()
 	identity := *p.identity
 	p.mu.Unlock()
@@ -391,16 +397,27 @@ func (p *Phones) secure(ctx context.Context, conn net.Conn, serve func(context.C
 		MinVersion:             tls.VersionTLS13,
 		ClientAuth:             tls.RequireAnyClientCert, // The phone's own: compared below, not signed by anyone.
 		SessionTicketsDisabled: true,                     // So that every connection proves the key.
+		VerifyConnection: func(state tls.ConnectionState) error {
+			if certificate != "" && certificateSum(state) != certificate {
+				return errors.New("this is not the phone that was added")
+			}
+			return nil
+		},
 	})
 	handshake, cancel := context.WithTimeout(ctx, phoneHandshakeTime)
 	defer cancel()
 	if err := secured.HandshakeContext(handshake); err != nil {
 		p.logger.Warn("phone connection failed", "error", relayruntime.SafeSummary(err.Error()))
+		waitFor(ctx, time.Second) // Still counts meanwhile, so a flood of them stays slow.
 		return
 	}
-	sum := sha256.Sum256(secured.ConnectionState().PeerCertificates[0].Raw)
-	serve(ctx, secured, hex.EncodeToString(sum[:]))
+	serve(ctx, secured, certificateSum(secured.ConnectionState()))
 	_ = secured.Close()
+}
+
+func certificateSum(state tls.ConnectionState) string {
+	sum := sha256.Sum256(state.PeerCertificates[0].Raw)
+	return hex.EncodeToString(sum[:])
 }
 
 type peekedConn struct {
@@ -430,23 +447,49 @@ func (p *Phones) pair(ctx context.Context, pairing *phonePairing, conn *tls.Conn
 	name := pairing.Name
 	p.mu.Unlock()
 	p.logger.Info("a phone waits to be confirmed", "name", name)
-	gone := make(chan struct{})
-	go func() { _, _ = session.read(); close(gone) }() // It says nothing more, so this is its end.
-	select {
-	case secret := <-pairing.answer:
-		_ = session.write(map[string]any{"id": message.ID, "secret": secret})
-		select { // Until it has read that.
-		case <-gone:
-		case <-time.After(phoneHandshakeTime):
+	// The next thing it says is that it kept its secret. Until then, this is its end.
+	gone, kept := make(chan struct{}), false
+	go func() {
+		defer close(gone)
+		message, err := session.read()
+		kept = err == nil && message.Do == "paired"
+	}()
+	give := func(added phoneSecret) {
+		defer pairing.cancel()
+		err := session.write(map[string]any{"id": message.ID, "secret": added.secret})
+		if err == nil {
+			select {
+			case <-gone:
+			case <-time.After(phoneHandshakeTime):
+				_ = conn.Close()
+				<-gone
+			}
 		}
-		pairing.cancel()
+		if err != nil || !kept { // It could never connect, so do not list it.
+			p.logger.Warn("the phone did not get its secret", "phone_id", added.id)
+			_ = p.Remove(added.id)
+		}
+	}
+	select {
+	case added := <-pairing.answer:
+		give(added)
 	case <-gone:
 		p.mu.Lock()
 		if p.pairing == pairing {
 			p.stopPairing()
 		}
 		p.mu.Unlock()
+		select {
+		case added := <-pairing.answer: // Confirmed in the same moment.
+			give(added)
+		default:
+		}
 	case <-ctx.Done():
+		select {
+		case added := <-pairing.answer:
+			give(added)
+		default:
+		}
 	}
 }
 

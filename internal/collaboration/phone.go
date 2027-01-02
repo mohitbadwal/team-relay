@@ -23,10 +23,11 @@ import (
 // the Mac can wait on it but not use it, and a phone is removed when its Mac stops
 // waiting.
 const (
-	maxPhoneLinksPerAgent = 16 // Waiting and open.
+	maxPhoneLinksPerAgent = 24 // Waiting and open: four for each of five phones and for a new one.
 	maxPhoneLinks         = 4096
 	maxPhoneBytes         = int64(1 << 30)
 	maxPhoneDuration      = 24 * time.Hour
+	maxPhoneSilence       = 10 * time.Second // Until its first byte.
 )
 
 var phoneLinkName = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -144,6 +145,13 @@ func (h *Handler) phoneLinkPhone(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer link.close()
+	// A Mac offers its next connection when this one is used, so a silent one would block it.
+	silent := time.AfterFunc(maxPhoneSilence, func() {
+		if link.bytes.Load() == 0 {
+			link.close()
+		}
+	})
+	defer silent.Stop()
 	h.phonePipe(w, r, link, 0)
 }
 

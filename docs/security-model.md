@@ -329,7 +329,7 @@ requests, recent activity, and an answer or a request in full when it asks.
 - The Mac's key for phones and the list of them are in `phones.json`, which only
   the same user can read. As with the device credential, a program running as that
   user could take it or, between runs, add a phone.
-- Limits at the relay: 16 connections per Mac, 4096 in all, a day and 1 GiB each.
+- Limits at the relay: 24 connections per Mac, 4096 in all, a day and 1 GiB each.
 
 ## Known preview limitations
 

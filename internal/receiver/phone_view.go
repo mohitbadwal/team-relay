@@ -122,7 +122,7 @@ func (s *Service) answerPhone(ctx context.Context, message phoneMessage) (any, e
 		if ok && isScreenInvite(record.Notice) {
 			return nil, errors.New("open your Mac to see this screen")
 		}
-		ctx, cancel := context.WithTimeout(ctx, phoneWriteTime)
+		ctx, cancel := context.WithTimeout(ctx, phoneAskTime) // Nothing else is read meanwhile, not even the relay's pongs.
 		defer cancel()
 		return s.InspectProposal(ctx, message.RequestID)
 	case "answer":
