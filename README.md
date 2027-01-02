@@ -467,6 +467,23 @@ answer later.
 Setting Claude Code's `crossSessionInbound` to `hold` or `refuse` also stops these
 messages.
 
+## Answer from your phone
+
+The Android app in [`android/`](android/) is a remote for your own Mac. Your agent
+still works on the Mac, so the Mac must be awake. The relay needs this version too.
+
+1. On the Mac, open **Settings → Phone** and click **Connect a phone**.
+2. In the app, tap **Scan the code**. Both show the same number: confirm it on the Mac.
+
+You can then read who asks, allow once with your fingerprint or PIN, decline, reply,
+stop a run, and pause. Saved approvals, another folder, and screens stay on the Mac.
+To hear of requests while the app is closed, it keeps a connection open, which Android
+shows as a silent notification. What the phone and the Mac say is encrypted, and the
+relay cannot read it ([details](docs/security-model.md#phones)).
+
+To build it, install Android Studio and run `./gradlew :app:assembleRelease` in
+`android/`. It needs Android 11 or newer.
+
 ## Share your screen
 
 On macOS 14 or later, drag the Team Relay icon from the menu bar onto the window

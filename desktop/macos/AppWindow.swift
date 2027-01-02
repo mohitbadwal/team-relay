@@ -181,6 +181,8 @@ final class AppModel: ObservableObject {
     @Published var settingUp = false
     @Published var ownSkills = false // Edited by this person, so an update left them.
     @Published var startProblem: String?
+    @Published var phones: [Phone]? // Nil, like grants, while they cannot be read.
+    @Published var pairing: PhonePairing?
     @Published var grants: [Grant]? // Nil while they cannot be read.
     @Published var report: Notice? // The log or the setup check.
     @Published var notificationsOff = false

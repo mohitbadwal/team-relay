@@ -113,7 +113,7 @@ func (a app) action(ctx context.Context, args []string, in io.Reader) (any, erro
 		return map[string]string{"text": output.String()}, nil
 	case "click":
 		return a.click(ctx, in)
-	case "doctor", "pending", "inspect", "approve", "reply", "deny", "approval-grants", "revoke-approval-grant", "stop-request", "activity-read", "activity-remove", "pause", "resume":
+	case "doctor", "pending", "inspect", "approve", "reply", "deny", "approval-grants", "revoke-approval-grant", "stop-request", "activity-read", "activity-remove", "pause", "resume", "phones", "phone-pair", "phone-cancel", "phone-confirm", "phone-remove":
 		var stdin io.Reader
 		if args[0] == "reply" {
 			var input struct {

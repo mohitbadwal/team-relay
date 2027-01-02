@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mohitbadwal/team-relay/internal/privatefs"
 	"github.com/mohitbadwal/team-relay/internal/protocol"
 	relayruntime "github.com/mohitbadwal/team-relay/internal/runtime"
 )
@@ -136,6 +137,28 @@ func (p *testPhone) connect(secret string) error {
 	return p.conn.Handshake()
 }
 
+func (p *testPhone) allowKey() *ecdsa.PrivateKey { return p.certificate.PrivateKey.(*ecdsa.PrivateKey) } // Another one on a real phone.
+
+func (p *testPhone) pairMessage(name string) string {
+	der, err := x509.MarshalPKIXPublicKey(&p.allowKey().PublicKey)
+	if err != nil {
+		p.Fatal(err)
+	}
+	return `{"id":1,"do":"pair","name":"` + name + `","key":"` + base64.StdEncoding.EncodeToString(der) + `"}` + "\n"
+}
+
+// allow signs what the state shows, as the person saw it.
+func (p *testPhone) allow(request phoneRequest) map[string]json.RawMessage {
+	p.Helper()
+	mac, _ := base64.RawURLEncoding.DecodeString(p.mac)
+	sum := sha256.Sum256([]byte(request.allowText(hex.EncodeToString(mac))))
+	signature, err := ecdsa.SignASN1(rand.Reader, p.allowKey(), sum[:])
+	if err != nil {
+		p.Fatal(err)
+	}
+	return p.ask(`{"id":9,"do":"allow","request_id":"` + request.Notice.RequestID + `","signature":"` + base64.StdEncoding.EncodeToString(signature) + `"}`)
+}
+
 func (p *testPhone) ask(message string) map[string]json.RawMessage {
 	p.Helper()
 	if _, err := io.WriteString(p.conn, message+"\n"); err != nil {
@@ -180,7 +203,7 @@ func pairPhone(t *testing.T, relay *phoneRelay, phones *Phones) (*testPhone, str
 	if err := phone.connect(secret); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(phone.conn, `{"id":1,"do":"pair","name":" Pixel\n9 "}`+"\n"); err != nil {
+	if _, err := io.WriteString(phone.conn, phone.pairMessage(" Pixel\\n9 ")); err != nil {
 		t.Fatal(err)
 	}
 	var code string
@@ -209,7 +232,7 @@ func pairPhone(t *testing.T, relay *phoneRelay, phones *Phones) (*testPhone, str
 	if err := late.connect(secret); err != nil {
 		t.Fatal(err)
 	}
-	if got := late.ask(`{"id":1,"do":"pair","name":"Late"}`); got["error"] == nil || got["secret"] != nil {
+	if got := late.ask(strings.TrimSpace(late.pairMessage("Late"))); got["error"] == nil || got["secret"] != nil {
 		t.Fatalf("a second phone got %s", got)
 	}
 	if _, err := phones.Confirm("nothing"); err == nil {
@@ -276,14 +299,15 @@ func TestPhonePairsReadsAndIsRemoved(t *testing.T) {
 	if got := phone.ask(`{"id":3,"do":"request","request_id":"first"}`); got["value"] == nil {
 		t.Fatalf("a phone could not read a request: %s", got)
 	}
-	if got := phone.ask(`{"id":4,"do":"allow-once","request_id":"first"}`); got["error"] == nil {
-		t.Fatalf("a phone could allow: %s", got)
+	if got := phone.ask(`{"id":4,"do":"allow","request_id":"first"}`); got["error"] == nil {
+		t.Fatalf("a phone allowed without its person: %s", got)
 	}
 	if err := r.service.pending.Remove("screen"); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Unmarshal(phone.next()["state"], &state); err != nil || len(state.Requests) != 1 {
-		t.Fatalf("the phone did not see the change: %+v, %v", state, err)
+	change := phone.next()["state"]
+	if err := json.Unmarshal(change, &state); err != nil || len(state.Requests) != 1 || strings.Contains(string(change), `"activity"`) {
+		t.Fatalf("the phone did not get only the change: %s, %v", change, err)
 	}
 	relay.mu.Lock()
 	passed := relay.passed.String()
@@ -392,7 +416,7 @@ func TestPhoneThatNeverGotItsSecretIsNotListed(t *testing.T) {
 	if err := phone.connect(secret); err != nil {
 		t.Fatal(err)
 	}
-	_, _ = io.WriteString(phone.conn, `{"id":1,"do":"pair","name":"Pixel"}`+"\n")
+	_, _ = io.WriteString(phone.conn, phone.pairMessage("Pixel"))
 	waitUntil(t, "the Mac shows the phone", func() bool { _, pairing := phones.List(); return pairing != nil && pairing.Code != "" })
 	_, shown := phones.List()
 	if _, err := phones.Confirm(shown.Code); err != nil {
@@ -400,4 +424,99 @@ func TestPhoneThatNeverGotItsSecretIsNotListed(t *testing.T) {
 	}
 	_ = phone.conn.Close() // Before it said that it kept the secret.
 	waitUntil(t, "the phone is gone", func() bool { list, _ := phones.List(); return len(list) == 0 })
+}
+
+func TestPhoneDecides(t *testing.T) {
+	relay := &phoneRelay{t: t, waiting: map[string]net.Conn{}}
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"), parallelRequest("second", "conv_2", "alice"), parallelRequest("third", "conv_3", "alice"))
+	for _, id := range []string{"first", "second", "third"} {
+		r.arrive(id)
+	}
+	phones, err := newPhones(filepath.Join(t.TempDir(), "state"), relay, r.service.servePhone, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.service.phones = phones
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { phones.run(ctx); close(done) }()
+	defer func() { cancel(); <-done }()
+	phone, secret := pairPhone(t, relay, phones)
+	if err := phone.connect(secret); err != nil {
+		t.Fatal(err)
+	}
+	var state phoneState
+	if err := json.Unmarshal(phone.next()["state"], &state); err != nil || len(state.Requests) != 3 {
+		t.Fatalf("state = %+v, %v", state, err)
+	}
+	find := func(id string) phoneRequest {
+		for _, request := range state.Requests {
+			if request.Notice.RequestID == id {
+				return request
+			}
+		}
+		t.Fatalf("no %s", id)
+		return phoneRequest{}
+	}
+	first := find("first")
+	record, _ := r.pending.Get("first")
+	changed := record.Notice
+	changed.Attachments = []protocol.ArtifactDescriptor{{ArtifactID: "a", Name: "another.sh"}}
+	if err := r.pending.Upsert(changed); err != nil {
+		t.Fatal(err)
+	}
+	if got := phone.allow(first); got["error"] == nil {
+		t.Fatal("a request was allowed with a file that its person did not see")
+	}
+	if err := r.pending.Upsert(record.Notice); err != nil {
+		t.Fatal(err)
+	}
+	if got := phone.allow(first); got["error"] != nil {
+		t.Fatalf("allow: %s", got["error"])
+	}
+	r.mustStart("first")
+	if state, err := r.service.phoneState(); err != nil || len(state.Requests) != 2 || len(state.Working) != 1 {
+		t.Fatalf("an allowed request still waits for its person: %+v, %v", state, err)
+	}
+	// While the agent works, which may not decide for itself.
+	if got := phone.ask(`{"id":3,"do":"reply","request_id":"second","text":"From my phone"}`); got["error"] != nil {
+		t.Fatalf("reply: %s", got["error"])
+	}
+	if got := phone.ask(`{"id":4,"do":"decline","request_id":"third"}`); got["error"] != nil {
+		t.Fatalf("decline: %s", got["error"])
+	}
+	if got := phone.ask(`{"id":5,"do":"pause","minutes":30}`); got["error"] != nil || !r.service.paused() {
+		t.Fatalf("pause: %s", got["error"])
+	}
+	if got := phone.ask(`{"id":6,"do":"resume"}`); got["error"] != nil || r.service.paused() {
+		t.Fatalf("resume: %s", got["error"])
+	}
+	if got := phone.ask(`{"id":7,"do":"stop","request_id":"first"}`); got["error"] != nil {
+		t.Fatalf("stop: %s", got["error"])
+	}
+	r.end("first")
+	if _, err := io.WriteString(phone.conn, `{"id":8,"do":"leave"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the phone left", func() bool { list, _ := phones.List(); return len(list) == 0 })
+}
+
+func TestDamagedPhonesDoNotStopTheReceiver(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "state")
+	phones, err := newPhones(dir, &phoneRelay{}, nil, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := phones.ensureIdentity(); err != nil {
+		t.Fatal(err)
+	}
+	for _, damaged := range []string{"{", `{"key":"AAAA"}`} {
+		if err := privatefs.AtomicWriteFile(phones.path, []byte(damaged), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		again, err := newPhones(dir, &phoneRelay{}, nil, slog.New(slog.DiscardHandler))
+		if err != nil || again.ensureIdentity() != nil {
+			t.Fatalf("%s: %v", damaged, err)
+		}
+	}
 }

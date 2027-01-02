@@ -63,13 +63,13 @@ func TestPauseTakesNoRequestsUntilItEnds(t *testing.T) {
 
 func TestPauseEndsByItselfAndStaysWhenItCannotBeRead(t *testing.T) {
 	r := newParallelReceiver(t, relayruntime.PolicyReadOnly)
-	if _, err := r.service.Pause(context.Background(), 50*time.Millisecond); err != nil {
+	if _, err := r.service.Pause(context.Background(), 2*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if !r.service.paused() {
 		t.Fatal("not paused")
 	}
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(2100 * time.Millisecond) // Saving alone can take longer than 50 ms on Windows.
 	if !r.service.currentHeartbeat().AcceptingRequests {
 		t.Fatal("still paused after its end")
 	}

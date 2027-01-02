@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -47,8 +48,9 @@ const (
 	phonePairingTime   = 5 * time.Minute
 	phoneHandshakeTime = 15 * time.Second
 	phoneWriteTime     = 30 * time.Second
-	phoneAskTime       = 10 * time.Second
+	phoneAskTime       = 20 * time.Second
 	phoneRetryMax      = time.Minute
+	phoneWaited        = 3 * time.Second
 	phoneStateInterval = time.Second
 )
 
@@ -63,6 +65,7 @@ type Phone struct {
 	Name        string    `json:"name"`
 	Link        string    `json:"link"`
 	Certificate string    `json:"certificate"` // SHA-256, in hex.
+	AllowKey    []byte    `json:"allow_key"`   // Public. The phone uses it only after a fingerprint or its PIN.
 	AddedAt     time.Time `json:"added_at"`
 }
 
@@ -72,6 +75,13 @@ type PhoneStatus struct {
 	Name      string    `json:"name"`
 	AddedAt   time.Time `json:"added_at"`
 	Connected bool      `json:"connected"`
+	// Key stands for all that lets it in, so that one put in its place is noticed.
+	Key string `json:"key"`
+}
+
+func (p Phone) status(connected bool) PhoneStatus {
+	sum := sha256.Sum256([]byte(p.Link + p.Certificate + hex.EncodeToString(p.AllowKey)))
+	return PhoneStatus{ID: p.ID, Name: p.Name, AddedAt: p.AddedAt, Connected: connected, Key: hex.EncodeToString(sum[:])}
 }
 
 // PhonePairing is a code on the screen, and then the phone that used it.
@@ -87,6 +97,7 @@ type phonePairing struct {
 	PhonePairing
 	link        string
 	certificate string
+	allowKey    []byte
 	answer      chan phoneSecret
 	cancel      context.CancelFunc
 }
@@ -127,10 +138,14 @@ func newPhones(stateDir string, dialer phoneDialer, handle func(context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("read phones: %w", err)
 	}
-	if err := json.Unmarshal(data, &phones.file); err != nil {
-		return nil, fmt.Errorf("decode phones: %w", err)
+	if err = json.Unmarshal(data, &phones.file); err == nil {
+		err = phones.load()
 	}
-	return phones, phones.load()
+	if err != nil { // Requests must still arrive. The phones have to be added again.
+		logger.Error("the list of phones is damaged, so it starts empty", "error", relayruntime.SafeSummary(err.Error()))
+		phones.file, phones.identity = phoneFile{}, nil
+	}
+	return phones, nil
 }
 
 func (p *Phones) load() error {
@@ -200,7 +215,7 @@ func (p *Phones) List() ([]PhoneStatus, *PhonePairing) {
 	defer p.mu.Unlock()
 	list := make([]PhoneStatus, 0, len(p.file.Phones))
 	for _, phone := range p.file.Phones {
-		list = append(list, PhoneStatus{ID: phone.ID, Name: phone.Name, AddedAt: phone.AddedAt, Connected: p.sessions[phone.ID] != nil})
+		list = append(list, phone.status(p.sessions[phone.ID] != nil))
 	}
 	if p.pairing == nil {
 		return list, nil
@@ -285,7 +300,7 @@ func (p *Phones) Confirm(code string) (PhoneStatus, error) {
 	if err != nil {
 		return PhoneStatus{}, err
 	}
-	phone := Phone{ID: link[:16], Name: pairing.Name, Link: link, Certificate: pairing.certificate, AddedAt: time.Now().UTC()}
+	phone := Phone{ID: link[:16], Name: pairing.Name, Link: link, Certificate: pairing.certificate, AllowKey: pairing.allowKey, AddedAt: time.Now().UTC()}
 	if err := p.save(append(slices.Clone(p.file.Phones), phone)); err != nil {
 		return PhoneStatus{}, err
 	}
@@ -293,7 +308,7 @@ func (p *Phones) Confirm(code string) (PhoneStatus, error) {
 	pairing.answer <- phoneSecret{phone.ID, secret}
 	p.pairing = nil // Its connection ends by itself once the phone has the secret.
 	p.logger.Info("phone added", "phone_id", phone.ID)
-	return PhoneStatus{ID: phone.ID, Name: phone.Name, AddedAt: phone.AddedAt}, nil
+	return phone.status(false), nil
 }
 
 // Remove also ends its connection.
@@ -308,8 +323,16 @@ func (p *Phones) Remove(id string) error {
 		return err
 	}
 	if cancel := p.offers[id]; cancel != nil {
-		cancel()
 		delete(p.offers, id)
+		if conn := p.sessions[id]; conn != nil {
+			go func() { // Tell it, or it would take this Mac for asleep.
+				defer cancel()
+				_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+				_, _ = conn.Write([]byte("{\"removed\":true}\n"))
+			}()
+		} else {
+			cancel()
+		}
 	}
 	p.logger.Info("phone removed", "phone_id", id)
 	return nil
@@ -328,7 +351,9 @@ func (p *Phones) offer(phone Phone) {
 		defer cancel()
 		p.listen(ctx, phone.Link, phone.Certificate, func(error) {}, func(ctx context.Context, conn *tls.Conn, _ string) {
 			defer p.enter(phone.ID, conn)()
-			p.handle(ctx, newPhoneSession(phone, conn))
+			session := newPhoneSession(phone, conn)
+			session.mac = p.macSum()
+			p.handle(ctx, session)
 		})
 	}()
 }
@@ -382,7 +407,7 @@ func (p *Phones) listen(ctx context.Context, link, certificate string, report fu
 			}
 			stop()
 			_ = conn.Close()
-			if time.Since(started) > phoneRetryMax { // It did wait: the relay restarted, or this Mac slept.
+			if time.Since(started) > phoneWaited { // The relay works: it restarted, this Mac slept, or a phone went away at once.
 				retry = time.Second
 			}
 		}
@@ -447,13 +472,17 @@ func (p *Phones) pair(ctx context.Context, pairing *phonePairing, conn *tls.Conn
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+	if _, err := parseAllowKey(message.Key); err != nil {
+		_ = session.write(map[string]any{"id": message.ID, "error": err.Error()})
+		return
+	}
 	p.mu.Lock()
 	if p.pairing != pairing || pairing.Code != "" { // The first phone has the code.
 		p.mu.Unlock()
 		_ = session.write(map[string]any{"id": message.ID, "error": "This code was already used. Show a new one on your Mac."})
 		return
 	}
-	pairing.Name, pairing.certificate = phoneName(message.Name), certificate
+	pairing.Name, pairing.certificate, pairing.allowKey = phoneName(message.Name), certificate, message.Key
 	pairing.Code = phoneCode(p.file.Certificate, certificate, pairing.link)
 	name := pairing.Name
 	p.mu.Unlock()
@@ -504,6 +533,21 @@ func (p *Phones) pair(ctx context.Context, pairing *phonePairing, conn *tls.Conn
 	}
 }
 
+func (p *Phones) macSum() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	sum := sha256.Sum256(p.file.Certificate)
+	return hex.EncodeToString(sum[:])
+}
+
+func parseAllowKey(der []byte) (*ecdsa.PublicKey, error) {
+	key, err := x509.ParsePKIXPublicKey(der)
+	if public, ok := key.(*ecdsa.PublicKey); err == nil && ok && public.Curve == elliptic.P256() {
+		return public, nil
+	}
+	return nil, errors.New("update Team Relay on this phone, then try again")
+}
+
 // phoneCode is the number that the phone and this Mac show. The phone computes the
 // same from the certificate it got from the code on the screen and its own.
 func phoneCode(mac []byte, phone, link string) string {
@@ -542,6 +586,9 @@ func newPhoneSecret() (secret, link string, err error) {
 // phoneSession speaks one JSON object per line. The phone numbers what it asks.
 type phoneSession struct {
 	phone  Phone
+	mac    string // The hash of this Mac's certificate.
+	people atomic.Pointer[map[string]PetLook]
+	away   atomic.Bool // Nobody looks at the phone, so steps are not worth waking it for.
 	conn   net.Conn
 	lines  *bufio.Scanner
 	writes sync.Mutex
@@ -552,6 +599,10 @@ type phoneMessage struct {
 	Do        string `json:"do"`
 	RequestID string `json:"request_id,omitempty"`
 	Name      string `json:"name,omitempty"`
+	Key       []byte `json:"key,omitempty"`
+	Signature []byte `json:"signature,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Minutes   int    `json:"minutes,omitempty"`
 }
 
 func newPhoneSession(phone Phone, conn net.Conn) *phoneSession {
