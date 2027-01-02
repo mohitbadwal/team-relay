@@ -482,7 +482,8 @@ shows as a silent notification. What the phone and the Mac say is encrypted, and
 relay cannot read it ([details](docs/security-model.md#phones)).
 
 To build it, install Android Studio and run `./gradlew :app:assembleRelease` in
-`android/`. It needs Android 11 or newer.
+`android/`. It needs Android 11 or newer. `./gradlew :app:testDebugUnitTest` runs the
+screen tests, which need no phone or emulator.
 
 ## Share your screen
 
