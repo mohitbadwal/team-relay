@@ -400,13 +400,62 @@ func (c *Client) StreamEvents(ctx context.Context, onEvent func(Event) error) er
 // Unlike other calls it never uses plain HTTP on a network: the invitation key
 // and this stream would then be readable together.
 func (c *Client) ScreenTunnel(ctx context.Context, requestID string) (net.Conn, error) {
+	socket, err := c.tunnel(ctx, requestPath(requestID)+"/screen", "sharing a screen")
+	if err != nil {
+		return nil, err
+	}
+	return websocket.NetConn(ctx, socket, websocket.MessageBinary), nil
+}
+
+// PhoneLink waits at the relay for this person's phone. Nothing arrives until the
+// phone connects. A Mac that slept finds out from the pings that the relay gave up.
+func (c *Client) PhoneLink(ctx context.Context, link string) (net.Conn, error) {
+	socket, err := c.tunnel(ctx, "/v1/phone-links/"+url.PathEscape(link)+"/mac", "connecting a phone")
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	go func() {
+		defer cancel()
+		ticker := time.NewTicker(phonePingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pingCtx, stop := context.WithTimeout(ctx, phonePingInterval)
+				err := socket.Ping(pingCtx)
+				stop()
+				if err != nil {
+					return
+				}
+			}
+		}
+	}()
+	return closer{websocket.NetConn(ctx, socket, websocket.MessageBinary), cancel}, nil
+}
+
+const phonePingInterval = 20 * time.Second
+
+type closer struct {
+	net.Conn
+	cancel context.CancelFunc
+}
+
+func (c closer) Close() error { defer c.cancel(); return c.Conn.Close() }
+
+// BaseURL is the relay's address, which a phone needs as well.
+func (c *Client) BaseURL() string { return c.baseURL.String() }
+
+func (c *Client) tunnel(ctx context.Context, path, what string) (*websocket.Conn, error) {
 	if c.baseURL.Scheme != "https" {
 		ip, err := netip.ParseAddr(c.baseURL.Hostname())
 		if (err != nil || !ip.IsLoopback()) && c.baseURL.Hostname() != "localhost" {
-			return nil, errors.New("sharing a screen through the relay requires an HTTPS relay address")
+			return nil, fmt.Errorf("%s through the relay requires an HTTPS relay address", what)
 		}
 	}
-	req, err := c.request(ctx, http.MethodGet, requestPath(requestID)+"/screen", nil, nil)
+	req, err := c.request(ctx, http.MethodGet, path, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -417,9 +466,9 @@ func (c *Client) ScreenTunnel(ctx context.Context, requestID string) (net.Conn, 
 		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols && resp.Body != nil {
 			return nil, decodeError(resp)
 		}
-		return nil, fmt.Errorf("connect to relay screen share: %w", err)
+		return nil, fmt.Errorf("%s through the relay: %w", what, err)
 	}
-	return websocket.NetConn(ctx, socket, websocket.MessageBinary), nil
+	return socket, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, endpoint string, query url.Values, body, out any) error {

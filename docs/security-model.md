@@ -307,6 +307,30 @@ to a relay used over plain HTTP, can read it. While an invitation is waiting,
 they could use it to join first or sit between the two Macs. Use HTTPS and a
 relay both people trust. There is no code for the two people to compare yet.
 
+## Phones
+
+A phone is a remote for its owner's own Mac. For now it can only read: waiting
+requests, recent activity, and an answer or a request in full when it asks.
+
+- The phone and the Mac talk over TLS 1.3, and each accepts only the other's exact
+  certificate. The relay joins the two connections and copies bytes. It can see
+  which Mac has a phone, when, and how much they say; it can delay or end that,
+  but not read or change it, and it stores nothing.
+- The Mac makes a one-use code, valid for five minutes, with its certificate's
+  hash and a secret. Only the first phone that uses it is taken. Both then show
+  six digits that come from both certificates, and the phone is added when its
+  owner confirms those digits on the Mac. So a photo of the code is not enough.
+- The relay finds the waiting Mac by a secret that only the phone sends. The Mac
+  gives the relay only its hash. Knowing it does not let anyone in without the
+  phone's key.
+- Removing a phone ends its connection at once. Revoking the Mac at the relay ends
+  all of them. A Mac can have five phones.
+- An invitation to see a screen is shown without its text, which has the key.
+- The Mac's key for phones and the list of them are in `phones.json`, which only
+  the same user can read. As with the device credential, a program running as that
+  user could take it or, between runs, add a phone.
+- Limits at the relay: 16 connections per Mac, 4096 in all, a day and 1 GiB each.
+
 ## Known preview limitations
 
 - No independent security audit yet.

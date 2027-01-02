@@ -69,6 +69,7 @@ type Service struct {
 	approvals  *ApprovalStore
 	mutations  *mutationStore
 	activity   *activityLog
+	phones     *Phones // Nil when the relay client cannot reach any.
 	workDir    string
 	worktrees  string
 	artifacts  *artifact.Manager
@@ -175,7 +176,7 @@ func NewService(config ServiceConfig) (*Service, error) {
 	if config.WorktreeDir == "" {
 		config.WorktreeDir = filepath.Join(filepath.Dir(config.Pending.path), "worktrees")
 	}
-	return &Service{
+	service := &Service{
 		client:     config.Client,
 		controller: config.Controller,
 		pending:    config.Pending,
@@ -202,8 +203,16 @@ func NewService(config ServiceConfig) (*Service, error) {
 		sentChanged:         make(chan struct{}, 1),
 		pauseChanged:        make(chan struct{}, 1),
 		approvalFingerprint: approvalFingerprint,
-	}, nil
+	}
+	if dialer, ok := config.Client.(phoneDialer); ok {
+		if service.phones, err = newPhones(service.stateDir(), dialer, service.servePhone, config.Logger); err != nil {
+			return nil, err
+		}
+	}
+	return service, nil
 }
+
+func (s *Service) Phones() *Phones { return s.phones }
 
 func (s *Service) Run(ctx context.Context) error {
 	s.runMu.Lock()
@@ -289,6 +298,13 @@ func (s *Service) Run(ctx context.Context) error {
 	}
 	if err := s.reconcile(runCtx); err != nil {
 		return fmt.Errorf("reconcile recipient inbox: %w", err)
+	}
+	if s.phones != nil {
+		backgroundWG.Add(1)
+		go func() {
+			defer backgroundWG.Done()
+			s.phones.run(runCtx)
+		}()
 	}
 	backgroundWG.Add(2)
 	go func() {

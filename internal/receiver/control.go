@@ -37,6 +37,7 @@ type ApprovalController interface {
 	RemoveActivityEntries([]string) error
 	Pause(context.Context, time.Duration) (Pause, error)
 	Resume() error
+	Phones() *Phones
 }
 
 type controlBusyReporter interface {
@@ -76,6 +77,19 @@ func NewControlServer(address, token string, controller ApprovalController) (*Co
 	mux.HandleFunc("POST /v1/activity/remove", control.authorize(control.changeActivity(controller.RemoveActivityEntries)))
 	mux.HandleFunc("POST /v1/pause", control.authorize(control.pause))
 	mux.HandleFunc("DELETE /v1/pause", control.authorize(control.resume))
+	mux.HandleFunc("GET /v1/phones", control.authorize(control.phones(func(phones *Phones, _ *http.Request) (any, error) {
+		list, pairing := phones.List()
+		return map[string]any{"phones": list, "pairing": pairing}, nil
+	})))
+	mux.HandleFunc("POST /v1/phones/pairing", control.authorize(control.phones(func(phones *Phones, _ *http.Request) (any, error) { return phones.Pair() })))
+	mux.HandleFunc("DELETE /v1/phones/pairing", control.authorize(control.phones(func(phones *Phones, _ *http.Request) (any, error) {
+		phones.Cancel()
+		return map[string]string{"status": "cancelled"}, nil
+	})))
+	mux.HandleFunc("POST /v1/phones/pairing/{code}", control.authorize(control.phones(func(phones *Phones, r *http.Request) (any, error) { return phones.Confirm(r.PathValue("code")) })))
+	mux.HandleFunc("DELETE /v1/phones/{phone_id}", control.authorize(control.phones(func(phones *Phones, r *http.Request) (any, error) {
+		return map[string]string{"status": "removed"}, phones.Remove(r.PathValue("phone_id"))
+	})))
 	mux.HandleFunc("GET /v1/approval-grants", control.authorize(control.listApprovalGrants))
 	mux.HandleFunc("DELETE /v1/approval-grants/{grant_id}", control.authorize(control.revokeApprovalGrant))
 	control.server = &http.Server{
@@ -249,6 +263,22 @@ func (s *ControlServer) reply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeControlJSON(w, http.StatusAccepted, map[string]string{"request_id": requestID, "status": "replied"})
+}
+
+func (s *ControlServer) phones(do func(*Phones, *http.Request) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		phones := s.controller.Phones()
+		if phones == nil {
+			writeControlError(w, http.StatusNotFound, "phones are unavailable")
+			return
+		}
+		value, err := do(phones, r)
+		if err != nil {
+			writeControlError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeControlJSON(w, http.StatusOK, value)
+	}
 }
 
 func (s *ControlServer) listApprovalGrants(w http.ResponseWriter, _ *http.Request) {

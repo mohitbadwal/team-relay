@@ -49,12 +49,12 @@ func run(arguments []string) int {
 		return 2
 	}
 	switch opts.command {
-	case "pending", "inspect", "allow-once", "approve", "reply", "approval-grants", "revoke-approval-grant", "deny", "stop", "activity-read", "activity-remove", "pause", "resume":
+	case "pending", "inspect", "allow-once", "approve", "reply", "approval-grants", "revoke-approval-grant", "deny", "stop", "activity-read", "activity-remove", "pause", "resume", "phones", "phone-pair", "phone-cancel", "phone-confirm", "phone-remove":
 		return runControlCommand(opts)
 	case "doctor", "run-once", "run":
 		return runReceiverCommand(opts)
 	default:
-		fmt.Fprintln(os.Stderr, "command must be run, doctor, run-once, pending, inspect, allow-once, approve, reply, approval-grants, revoke-approval-grant, deny, stop, activity-read, activity-remove, pause, or resume")
+		fmt.Fprintln(os.Stderr, "command must be run, doctor, run-once, pending, inspect, allow-once, approve, reply, approval-grants, revoke-approval-grant, deny, stop, activity-read, activity-remove, pause, resume, phones, phone-pair, phone-cancel, phone-confirm, or phone-remove")
 		return 2
 	}
 }
