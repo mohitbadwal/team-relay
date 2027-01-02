@@ -37,7 +37,8 @@ struct Pet: Hashable {
     private static func hex(_ hue: Int, _ saturation: Double, _ lightness: Double) -> String {
         func part(_ n: Double) -> Int {
             let k = (n + Double(hue) / 30).truncatingRemainder(dividingBy: 12)
-            return Int((255 * (lightness - saturation * min(lightness, 1 - lightness) * max(-1, min(k - 3, 9 - k, 1)))).rounded())
+            let most: Double = saturation * min(lightness, 1 - lightness), share: Double = max(-1, min(k - 3, 9 - k, 1))
+            return Int((255 * (lightness - most * share)).rounded())
         }
         return String(format: "#%02x%02x%02x", part(0), part(8), part(4))
     }
@@ -199,7 +200,7 @@ final class PetWindow {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { panel.setFrameOrigin(point); done(); return }
         state.walking = true
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = min(3.5, max(1, abs(point.x - panel.frame.minX) / 380)); context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            let far: Double = abs(Double(point.x - panel.frame.minX)); context.duration = min(3.5, max(1, far / 380)); context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             panel.animator().setFrame(NSRect(origin: point, size: panel.frame.size), display: true) // Its origin alone does not animate.
         }, completionHandler: { [state] in state.walking = false; done() })
     }

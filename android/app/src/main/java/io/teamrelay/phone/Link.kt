@@ -68,8 +68,8 @@ data class MacAddress(val relay: String, val secret: String, val certificate: St
 fun pairingCode(mac: String, phone: String, link: String): String =
     BigInteger(1, sha256("team-relay phone code\n$mac\n$phone\n$link".toByteArray()).copyOf(8)).mod(BigInteger.valueOf(1_000_000)).toString().padStart(6, '0')
 
-private fun sha256(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data)
-private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
+fun sha256(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data)
+fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
 
 // Says who this phone is. It is not what allows a request: that is another key, behind the fingerprint.
 object PhoneKey {

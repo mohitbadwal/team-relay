@@ -129,6 +129,10 @@ func platformOpenFile(path string) (file *os.File, err error) {
 	return file, err
 }
 
+func platformRemove(path string) error {
+	return retryWhileInUse(func() error { return os.Remove(path) })
+}
+
 func platformReplaceFile(oldPath, newPath string) error {
 	oldName, err := windows.UTF16PtrFromString(oldPath)
 	if err != nil {

@@ -479,7 +479,7 @@ func TestPhoneDecides(t *testing.T) {
 		t.Fatalf("an allowed request still waits for its person: %+v, %v", state, err)
 	}
 	// While the agent works, which may not decide for itself.
-	if got := phone.ask(`{"id":3,"do":"reply","request_id":"second","text":"From my phone"}`); got["error"] != nil {
+	if got := phone.ask(`{"id":3,"do":"reply","request_id":"second","text":"` + strings.Repeat(`\u0001`, 100<<10) + `"}`); got["error"] != nil {
 		t.Fatalf("reply: %s", got["error"])
 	}
 	if got := phone.ask(`{"id":4,"do":"decline","request_id":"third"}`); got["error"] != nil {
@@ -518,5 +518,41 @@ func TestDamagedPhonesDoNotStopTheReceiver(t *testing.T) {
 		if err != nil || again.ensureIdentity() != nil {
 			t.Fatalf("%s: %v", damaged, err)
 		}
+	}
+}
+
+type hangingRelay struct{ RelayClient }
+
+func (hangingRelay) InspectProposal(ctx context.Context, _ string) (*protocol.ProposalPayload, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestStoppingDoesNotWaitForAPhone(t *testing.T) {
+	relay := &phoneRelay{t: t, waiting: map[string]net.Conn{}}
+	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"))
+	r.arrive("first")
+	r.service.client = hangingRelay{r.service.client}
+	phones, err := newPhones(filepath.Join(t.TempDir(), "state"), relay, r.service.servePhone, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { phones.run(ctx); close(done) }()
+	phone, secret := pairPhone(t, relay, phones)
+	if err := phone.connect(secret); err != nil {
+		t.Fatal(err)
+	}
+	phone.next()
+	if _, err := io.WriteString(phone.conn, `{"id":1,"do":"request","request_id":"first"}`+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(phoneAskTime / 2):
+		t.Fatal("the receiver waited for a relay that does not answer")
 	}
 }

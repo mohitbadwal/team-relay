@@ -125,6 +125,7 @@ func isScreenInvite(notice protocol.RequestNotice) bool {
 
 // servePhone sends what changed and does what the person asks from the phone.
 func (s *Service) servePhone(ctx context.Context, session *phoneSession) {
+	stopping := ctx // Ends when this receiver stops or the phone is removed, not when it loses its connection.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go s.followPeople(ctx, session)
@@ -176,6 +177,7 @@ func (s *Service) servePhone(ctx context.Context, session *phoneSession) {
 			// A decision goes on when the phone loses its connection in the middle.
 			ctx, cancel := context.WithTimeout(context.WithValue(context.WithoutCancel(ctx), personKey{}, true), phoneAskTime)
 			defer cancel()
+			defer context.AfterFunc(stopping, func() { waitFor(ctx, phoneStopTime); cancel() })()
 			if value, err := s.answerPhone(ctx, session, message); err != nil {
 				answer["error"] = relayruntime.SafeSummary(err.Error())
 			} else {
