@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 )
 
 type fakeRelayClient struct {
+	hangs         atomic.Bool // Inspecting a proposal gets no answer.
 	mu            sync.Mutex
 	inbox         protocol.InboxResponse
 	outbox        []protocol.Request
@@ -128,7 +130,11 @@ func (f *fakeRelayClient) Decide(_ context.Context, requestID string, decision p
 	return &protocol.MutationResponse{RequestID: requestID, Status: status}, nil
 }
 
-func (f *fakeRelayClient) InspectProposal(_ context.Context, _ string) (*protocol.ProposalPayload, error) {
+func (f *fakeRelayClient) InspectProposal(ctx context.Context, _ string) (*protocol.ProposalPayload, error) {
+	if f.hangs.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
 	f.mu.Lock()
 	f.inspectCalls++
 	f.mu.Unlock()

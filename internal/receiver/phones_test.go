@@ -521,18 +521,11 @@ func TestDamagedPhonesDoNotStopTheReceiver(t *testing.T) {
 	}
 }
 
-type hangingRelay struct{ RelayClient }
-
-func (hangingRelay) InspectProposal(ctx context.Context, _ string) (*protocol.ProposalPayload, error) {
-	<-ctx.Done()
-	return nil, ctx.Err()
-}
-
 func TestStoppingDoesNotWaitForAPhone(t *testing.T) {
 	relay := &phoneRelay{t: t, waiting: map[string]net.Conn{}}
 	r := newParallelReceiver(t, relayruntime.PolicyGuardedWrite, parallelRequest("first", "conv_1", "alice"))
 	r.arrive("first")
-	r.service.client = hangingRelay{r.service.client}
+	r.relay.hangs.Store(true)
 	phones, err := newPhones(filepath.Join(t.TempDir(), "state"), relay, r.service.servePhone, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
