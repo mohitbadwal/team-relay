@@ -39,6 +39,7 @@ object Sample {
             "unsure" -> { items += listOf(ask.copy(state = State.Unsure), message) + rest; open = "a" }
             "answer" -> { items += listOf(message, ask) + rest; open = "r" }
             "long" -> { items += listOf(tall, message) + rest; open = "l" }
+            "changed" -> { items += listOf(tall.copy(facts = tall.facts + ("Continues" to "An earlier conversation. Your agent knows what was said in it."), seen = "changed"), message) + rest; open = "l" } // After "long".
             "message" -> { items += listOf(message, ask) + rest; open = "m" }
             "request" -> { items += listOf(message, ask) + rest; open = "a" }
             "readonly" -> { items += listOf(ask.copy(changes = false), message) + rest; open = "a" }

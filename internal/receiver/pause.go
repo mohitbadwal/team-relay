@@ -96,7 +96,7 @@ func (s *Service) Pause(ctx context.Context, duration time.Duration) (Pause, err
 }
 
 func (s *Service) Resume() error {
-	if err := os.Remove(pausePath(s.stateDir())); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := privatefs.Remove(pausePath(s.stateDir())); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("remove pause: %w", err)
 	}
 	s.publishPause()

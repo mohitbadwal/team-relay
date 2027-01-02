@@ -43,13 +43,15 @@ import (
 
 const (
 	maxPhones          = 5
-	maxPhoneConns      = 4 // For one phone, which may come back before its old connection ends. One waits.
-	maxPhoneLine       = 64 << 10
+	maxPhoneConns      = 4       // For one phone, which may come back before its old connection ends. One waits.
+	maxPhoneLine       = 1 << 20 // A reply of the most that Reply takes, also when JSON escapes all of it.
 	phonePairingTime   = 5 * time.Minute
 	phoneHandshakeTime = 15 * time.Second
 	phoneWriteTime     = 30 * time.Second
 	phoneAskTime       = 20 * time.Second
 	phoneRetryMax      = time.Minute
+	phoneDropMax       = 4 * time.Second // The relay can be reached, so a phone that comes back does not wait long.
+	phoneStopTime      = 3 * time.Second
 	phoneWaited        = 3 * time.Second
 	phoneStateInterval = time.Second
 )
@@ -410,6 +412,7 @@ func (p *Phones) listen(ctx context.Context, link, certificate string, report fu
 			if time.Since(started) > phoneWaited { // The relay works: it restarted, this Mac slept, or a phone went away at once.
 				retry = time.Second
 			}
+			retry = min(retry, phoneDropMax)
 		}
 		<-slots
 		waitFor(ctx, retry)

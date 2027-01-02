@@ -41,7 +41,7 @@ data class Item(
     val folder: String = "", val agent: String = "Claude Code", val changes: Boolean = true,
     val steps: List<Step> = emptyList(), val answer: String = "", val took: String = "", val unread: Boolean = false,
     val whole: Boolean = true, val loading: Boolean = false, val note: String = "", val remind: String = "", val started: Long = 0,
-    val screen: Boolean = false, val error: String = "", val missing: Boolean = false, val once: Boolean = true, val stops: Boolean = false, val seen: String = "", // What the person saw, in the words that they sign to allow it.
+    val screen: Boolean = false, val error: String = "", val missing: Boolean = false, val once: Boolean = true, val stops: Boolean = false, val hash: String = "", val seen: String = "", // What the person saw, in the words that they sign to allow it.
 )
 data class Step(val text: String, val said: Boolean = false)
 
@@ -216,7 +216,7 @@ class Relay(private val context: Context, private val scope: CoroutineScope) {
 
     private fun request(r: JSONObject): Item {
         val notice = r.getJSONObject("notice"); val id = notice.getString("request_id"); val screen = r.optBoolean("screen")
-        val preview = notice.optString("prompt_preview"); val whole = texts[id]
+        val preview = notice.optString("prompt_preview"); val hash = notice.optString("prompt_sha256"); val whole = listOfNotNull(texts[id], preview).firstOrNull { matches(it, hash) } // The text that Allow is for, and no earlier one.
         val runtime = r.optString("runtime"); val folder = r.optString("work_dir"); val access = r.optString("access"); val name = notice.optString("requester_display_name")
         val at = reminders[id]
         val state = if (r.optString("saved_approval") == "queued") State.Queued else choosing[id] ?: when {
@@ -228,7 +228,7 @@ class Relay(private val context: Context, private val scope: CoroutineScope) {
         val more = listOf("Asks for" to access2, "Continues" to if (r.optBoolean("continues")) "An earlier conversation. Your agent knows what was said in it." else "").filter { it.second.isNotEmpty() }
         return Item(id, person(name), if (screen) "Wants to show you a screen" else notice.optString("title").ifEmpty { preview.lineSequence().first().take(120) }, whole ?: preview, age(time(notice, "created_at")), state,
             message = notice.optBoolean("requires_person"), project = project(notice), facts = facts(notice) + more, folder = short(folder), agent = agent(runtime), changes = access != "read_only",
-            whole = screen || whole != null || notice.optLong("prompt_bytes") == preview.toByteArray().size.toLong(), loading = id in loading, missing = "request $id" in failed, remind = at?.let { "at ${clock(Instant.ofEpochMilli(it))}" } ?: "", screen = screen,
+            whole = screen || whole != null, hash = hash, loading = id in loading, missing = "request $id" in failed, remind = at?.let { "at ${clock(Instant.ofEpochMilli(it))}" } ?: "", screen = screen,
             note = if (state == State.Queued) "Starts by itself when your agent is free" else "",
             seen = allowText(certificate, id, r.optString("seen")))
     }
@@ -263,7 +263,7 @@ class Relay(private val context: Context, private val scope: CoroutineScope) {
     private fun load(item: Item) {
         val id = item.id; if (away != null || id in loading) return
         val asks = item.state == State.Asks || item.state == State.Later
-        if (asks && !item.whole) fetch(id, "request") { got -> texts[id] = got.getJSONObject("value").getString("prompt") }
+        if (asks && !item.whole) fetch(id, "request") { got -> texts[id] = got.getJSONObject("value").getString("prompt").also { check(matches(it, item.hash)) } }
         else if (item.loading && item.answer.isEmpty()) fetch(id, "answer") { got -> answers[id] = got.optString("value") }
         if (item.unread && visible && !item.loading && !item.missing) scope.launch { runCatching { ask("read", id) } }
     }
@@ -337,6 +337,8 @@ class Relay(private val context: Context, private val scope: CoroutineScope) {
         store.edit().putStringSet("told", told.toSet()).apply()
     }
 }
+
+fun matches(text: String, hash: String) = sha256(text.toByteArray()).hex().equals(hash, ignoreCase = true)
 
 // The same text as in allowText in phone_view.go.
 fun allowText(mac: String, id: String, seen: String) = listOf("team-relay allow once", mac, id, seen).joinToString("\n")

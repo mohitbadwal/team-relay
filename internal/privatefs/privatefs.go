@@ -317,6 +317,9 @@ func SyncDirectory(path string) error {
 	return platformSyncDirectory(path)
 }
 
+// Remove deletes a file, also when another reader has it open for a moment on Windows.
+func Remove(path string) error { return platformRemove(path) }
+
 // ReplaceFile atomically replaces newPath with oldPath and preserves the
 // platform's strongest available publication durability semantics.
 func ReplaceFile(oldPath, newPath string) error {

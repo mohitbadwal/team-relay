@@ -51,10 +51,10 @@ fun ItemScreen(item: Item, relay: Relay, allow: () -> Unit, reply: () -> Unit, s
     var agentInstead by rememberSaveable(item.id) { mutableStateOf(false) } // A message that the agent may answer after all.
     val scroll = rememberScrollState(); val scope = rememberCoroutineScope(); val name = item.person.name; val pet = item.person.pet
     val asking = item.state == State.Asks || item.state == State.Later
-    var textEnd by remember(item.whole) { mutableIntStateOf(Int.MAX_VALUE) } // Of all that there is to know before choosing.
-    var read by rememberSaveable(item.id) { mutableStateOf(false) }
-    val seen by remember(item.whole) { derivedStateOf { textEnd != Int.MAX_VALUE && scroll.viewportSize > 0 && scroll.value + scroll.viewportSize >= textEnd } }
-    LaunchedEffect(seen, item.whole) { if (seen && item.whole) read = true }
+    var textEnd by remember(item.whole, item.seen) { mutableIntStateOf(Int.MAX_VALUE) } // Of all that there is to know before choosing.
+    var read by rememberSaveable(item.id, item.seen) { mutableStateOf(false) }
+    val seen by remember(item.whole, item.seen) { derivedStateOf { textEnd != Int.MAX_VALUE && scroll.viewportSize > 0 && scroll.value + scroll.viewportSize >= textEnd } }
+    LaunchedEffect(seen, item.whole, item.seen) { if (seen && item.whole) read = true }
     val haptic = LocalHapticFeedback.current; var before by remember { mutableStateOf(item.state) }
     LaunchedEffect(item.state) { if (before == State.Sending && item.state == State.Working) haptic.performHapticFeedback(HapticFeedbackType.Confirm); before = item.state; if (!asking) scroll.animateScrollTo(0) }
 
@@ -72,7 +72,7 @@ fun ItemScreen(item: Item, relay: Relay, allow: () -> Unit, reply: () -> Unit, s
                         else if (!item.whole) { Spacer(Modifier.height(20.dp)); Words("This is only the start of the request", Type.button); Words("The rest could not be loaded, so you can’t allow it yet.", Type.second, look.second); Spacer(Modifier.height(12.dp)); SideButton("Try again") { relay.again(item.id) } }
                         if (item.facts.isNotEmpty()) { Spacer(Modifier.height(24.dp)); Facts(item.facts) }
                         if (large && !(item.message && !agentInstead)) { Spacer(Modifier.height(24.dp)); Access(item) } // With large text the bottom has no room for it.
-                        Spacer(end.height(1.dp))
+                        key(item.whole, item.seen) { Spacer(end.height(1.dp)) } // A new one says again where it is.
                     } else Progress(item, relay)
                 }
             }
