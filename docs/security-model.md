@@ -309,8 +309,9 @@ relay both people trust. There is no code for the two people to compare yet.
 
 ## Phones
 
-A phone is a remote for its owner's own Mac. For now it can only read: waiting
-requests, recent activity, and an answer or a request in full when it asks.
+A phone is a remote for its owner's own Mac. It shows waiting requests, recent
+activity and answers, and its owner can allow a request once, decline, reply, stop
+a run, and pause. It cannot save a standing approval or choose another folder.
 
 - The phone and the Mac talk over TLS 1.3, and each accepts only the other's exact
   certificate. The relay joins the two connections and copies bytes. It can see
@@ -320,6 +321,11 @@ requests, recent activity, and an answer or a request in full when it asks.
   hash and a secret. Only the first phone that uses it is taken. Both then show
   six digits that come from both certificates, and the phone is added when its
   owner confirms those digits on the Mac. So a photo of the code is not enough.
+- To allow a request, the phone signs with a second key all that it showed: the text,
+  files, agent, folder, access, and whether it continues a conversation. Android's key store uses that key once for each
+  fingerprint or PIN. The Mac refuses when any of these changed since.
+- The phone's keys cannot leave its key store, so an agent on the Mac cannot act as
+  the phone. That is why a phone may decide while an agent runs.
 - The relay finds the waiting Mac by a secret that only the phone sends. The Mac
   gives the relay only its hash. Knowing it does not let anyone in without the
   phone's key.
@@ -328,7 +334,8 @@ requests, recent activity, and an answer or a request in full when it asks.
 - An invitation to see a screen is shown without its text, which has the key.
 - The Mac's key for phones and the list of them are in `phones.json`, which only
   the same user can read. As with the device credential, a program running as that
-  user could take it or, between runs, add a phone.
+  user could take it or, between runs, add a phone. The Mac app warns of each phone
+  that was not confirmed in it.
 - Limits at the relay: 24 connections per Mac, 4096 in all, a day and 1 GiB each.
 
 ## Known preview limitations

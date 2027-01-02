@@ -24,6 +24,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
     var pause: Pause? // While this person takes no requests.
     var pending: [[String: Any]] = []
     var seen = Set<String>()
+    var phonesAsked = Date.distantPast, confirming = false // A phone is being confirmed here.
     var tone: NSSound? // Kept while it plays.
     var toldEarly = Set<String>() // Announced while they could not be answered yet.
     var info: [String: Any] = [:]
@@ -216,6 +217,7 @@ final class RelayApp: NSObject, NSApplicationDelegate, NSMenuDelegate, UNUserNot
         guard !polling else { lookAgain = true; return }
         polling = true; missed = false; watchState()
         if windowSeen, Date().timeIntervalSince(peopleAsked) > 25 { loadPeople(); checkNotifications() }
+        checkPhones()
         loadActivity() // Also with the window closed: it announces answers.
         call(["status"]) { result in
             defer { self.model.set(\.loaded, true) }
@@ -531,6 +533,7 @@ extension RelayApp: NSWindowDelegate {
         if windowSeen, Date().timeIntervalSince(peopleAsked) > 25 { refresh() }
     }
     func windowWillClose(_ notification: Notification) {
+        if notification.object as? NSWindow === mainWindow, model.pairing != nil { phone(["phone-cancel"]) } // No code stays open unseen.
         guard notification.object as? NSWindow === viewerWindow, let viewer = screenViewer else { return }
         screenViewer = nil; viewerWindow = nil; watched = nil; viewer.stop()
         viewerTunnel?.stop(); viewerTunnel = nil; rebuildMenu()
