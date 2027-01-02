@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
@@ -23,6 +25,10 @@ android {
         }
     }
     buildFeatures { compose = true }
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        all { it.testLogging { events("passed", "failed"); exceptionFormat = TestExceptionFormat.FULL } }
+    }
 }
 
 dependencies {
@@ -34,6 +40,9 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.7.0")
     implementation("androidx.camera:camera-view:1.7.0")
     implementation("com.google.zxing:core:3.6.0") // Reads the code.
+    testImplementation("org.robolectric:robolectric:4.19") // Android without a device.
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
 }
