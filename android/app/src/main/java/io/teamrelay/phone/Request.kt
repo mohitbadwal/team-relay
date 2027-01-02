@@ -52,9 +52,9 @@ fun ItemScreen(item: Item, relay: Relay, allow: () -> Unit, reply: () -> Unit, s
     val scroll = rememberScrollState(); val scope = rememberCoroutineScope(); val name = item.person.name; val pet = item.person.pet
     val asking = item.state == State.Asks || item.state == State.Later
     var textEnd by remember(item.whole, item.seen) { mutableIntStateOf(Int.MAX_VALUE) } // Of all that there is to know before choosing.
-    var read by rememberSaveable(item.id, item.seen) { mutableStateOf(false) }
+    var readSeen by rememberSaveable(item.id) { mutableStateOf<String?>(null) }; val read = readSeen == item.seen // Compared, because a restored value does not notice new keys.
     val seen by remember(item.whole, item.seen) { derivedStateOf { textEnd != Int.MAX_VALUE && scroll.viewportSize > 0 && scroll.value + scroll.viewportSize >= textEnd } }
-    LaunchedEffect(seen, item.whole, item.seen) { if (seen && item.whole) read = true }
+    LaunchedEffect(seen, item.whole, item.seen) { if (seen && item.whole) readSeen = item.seen }
     val haptic = LocalHapticFeedback.current; var before by remember { mutableStateOf(item.state) }
     LaunchedEffect(item.state) { if (before == State.Sending && item.state == State.Working) haptic.performHapticFeedback(HapticFeedbackType.Confirm); before = item.state; if (!asking) scroll.animateScrollTo(0) }
 
@@ -138,8 +138,8 @@ private fun ColumnScope.Choice(item: Item, relay: Relay, read: Boolean, message:
         else Access(item)
         Spacer(Modifier.height(12.dp))
         // Allow appears only once the end of the text was on the screen, and not under a tap that was meant to scroll.
-        var ready by remember { mutableStateOf(read) }; LaunchedEffect(read) { if (read) { delay(600); ready = true } }
-        if (!read && measured && item.whole) MainButton("Read the rest", sign = Sign.Down, press = more) else MainButton("Allow once", sign = Sign.Finger, enabled = ready && here && canConfirm && item.whole && !confirming, press = allow)
+        var ready by remember { mutableStateOf(read) }; LaunchedEffect(read) { if (read) { delay(600); ready = true } else ready = false }
+        if (!read && measured && item.whole) MainButton("Read the rest", sign = Sign.Down, press = more) else MainButton("Allow once", sign = Sign.Finger, enabled = read && ready && here && canConfirm && item.whole && !confirming, press = allow)
         if (!canConfirm) { Spacer(Modifier.height(8.dp)); Row(verticalAlignment = Alignment.CenterVertically) { Words("Set a screen lock to allow requests from this phone.", Type.second, look.second, Modifier.weight(1f)); Spacer(Modifier.width(12.dp)); SideButton("Open settings", press = settings) } }
         if (problem.isNotEmpty()) { Spacer(Modifier.height(8.dp)); Words(problem, Type.second, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     }
